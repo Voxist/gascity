@@ -985,3 +985,142 @@ func TestRouteRecoveryBackstopConcurrentWithStandaloneStoreReload(t *testing.T) 
 		t.Fatal("the reload did not open the standalone city store")
 	}
 }
+
+// withAwaitingHuman stamps the dead asking seat's session id: gc.awaiting_human
+// names a seat and survives a release, so it is no park.
+func withAwaitingHuman(b beads.Bead) beads.Bead {
+	b.Metadata[beadmeta.AwaitingHumanMetadataKey] = "sess-dead-seat"
+	return b
+}
+
+func withHumanLabel(b beads.Bead) beads.Bead {
+	b.Labels = []string{beadmeta.HumanLabel}
+	return b
+}
+
+func withDoNotAutoRoute(value string) func(beads.Bead) beads.Bead {
+	return func(b beads.Bead) beads.Bead {
+		b.Metadata[beadmeta.DoNotAutoRouteMetadataKey] = value
+		return b
+	}
+}
+
+// TestRouteRecoveryRestoresAnOrphanedAwaitingHumanBead is the regression for
+// treating gc.awaiting_human as a park: a released bead keeps the dead seat's
+// session id there, and its route must still be recovered by the backstop, the
+// delta lane and restoreRoute.
+func TestRouteRecoveryRestoresAnOrphanedAwaitingHumanBead(t *testing.T) {
+	t.Run("backstop", func(t *testing.T) {
+		cr, store := routeRecoveryRuntime(t, withAwaitingHuman(unroutedWorkBead("T-orphan")))
+		if got := cr.runRouteRecoveryBackstop(backstopReasonCadence); got.restored != 1 {
+			t.Fatalf("backstop restored %d, want 1", got.restored)
+		}
+		if got := mustRoutedTo(t, store, "T-orphan"); got != routeRecoveryTestPool {
+			t.Fatalf("gc.routed_to = %q, want %q", got, routeRecoveryTestPool)
+		}
+	})
+	t.Run("delta", func(t *testing.T) {
+		seed := withAwaitingHuman(unroutedWorkBead("T-orphan"))
+		cr, store := routeRecoveryRuntime(t, seed)
+		cr.routeRecoveryLaneOf().observe(beadCreatedEvent(t, seed))
+		if got := cr.recoverUnroutedWorkRoutesDelta(); got.restored != 1 {
+			t.Fatalf("delta restored %d, want 1", got.restored)
+		}
+		if got := mustRoutedTo(t, store, "T-orphan"); got != routeRecoveryTestPool {
+			t.Fatalf("gc.routed_to = %q, want %q", got, routeRecoveryTestPool)
+		}
+	})
+	t.Run("restoreRoute", func(t *testing.T) {
+		live := withAwaitingHuman(unroutedWorkBead("T-orphan"))
+		cr, store := routeRecoveryRuntime(t, live)
+		out := cr.routeRecoveryLaneOf().restoreRoute(store, live, true)
+		if !out.restored {
+			t.Fatalf("restoreRoute outcome = %+v, want restored", out)
+		}
+		if got := mustRoutedTo(t, store, "T-orphan"); got != routeRecoveryTestPool {
+			t.Fatalf("gc.routed_to = %q, want %q", got, routeRecoveryTestPool)
+		}
+	})
+}
+
+// TestRouteRecoveryLeavesAParkedBeadAlone pins the two explicit holds on every
+// lane: no restore, no write, and no recheck-failure quarantine however many
+// passes run. The unparked sibling is the control, so a green run cannot be a
+// lane that stopped working.
+func TestRouteRecoveryLeavesAParkedBeadAlone(t *testing.T) {
+	parks := map[string]func(beads.Bead) beads.Bead{
+		"human label":            withHumanLabel,
+		"do_not_auto_route 1":    withDoNotAutoRoute("1"),
+		"do_not_auto_route true": withDoNotAutoRoute("true"),
+		"do_not_auto_route yes":  withDoNotAutoRoute("yes"),
+	}
+	for name, park := range parks {
+		t.Run(name+"/backstop", func(t *testing.T) {
+			cr, store := routeRecoveryRuntime(t, park(unroutedWorkBead("T-parked")), unroutedWorkBead("T-plain"))
+			for pass := 0; pass < 3; pass++ {
+				got := cr.runRouteRecoveryBackstop(backstopReasonCadence)
+				if got.quarantined != 0 {
+					t.Fatalf("pass %d = %+v, want no quarantine", pass, got)
+				}
+			}
+			if got := mustRoutedTo(t, store, "T-plain"); got != routeRecoveryTestPool {
+				t.Fatalf("T-plain gc.routed_to = %q, want %q", got, routeRecoveryTestPool)
+			}
+			live, err := store.Get("T-parked")
+			if err != nil {
+				t.Fatalf("get T-parked: %v", err)
+			}
+			if live.Metadata[beadmeta.RoutedToMetadataKey] != "" || live.Metadata[beadmeta.RouteQuarantineMetadataKey] != "" {
+				t.Fatalf("T-parked metadata = %v, want untouched", live.Metadata)
+			}
+		})
+		t.Run(name+"/delta", func(t *testing.T) {
+			parked, plain := park(unroutedWorkBead("T-parked")), unroutedWorkBead("T-plain")
+			cr, store := routeRecoveryRuntime(t, parked, plain)
+			lane := cr.routeRecoveryLaneOf()
+			lane.observe(beadCreatedEvent(t, parked))
+			lane.observe(beadCreatedEvent(t, plain))
+			if got := cr.recoverUnroutedWorkRoutesDelta(); got.restored != 1 {
+				t.Fatalf("delta restored %d, want 1 (the unparked control)", got.restored)
+			}
+			if got := mustRoutedTo(t, store, "T-parked"); got != "" {
+				t.Fatalf("T-parked gc.routed_to = %q, want empty", got)
+			}
+			if store.writes != 1 {
+				t.Fatalf("delta issued %d write(s), want 1 (the control's restore only)", store.writes)
+			}
+		})
+		t.Run(name+"/restoreRoute", func(t *testing.T) {
+			live := park(unroutedWorkBead("T-parked"))
+			cr, store := routeRecoveryRuntime(t, live)
+			lane := cr.routeRecoveryLaneOf()
+			for pass := 0; pass < 3; pass++ {
+				if out := lane.restoreRoute(store, live, true); out != (routeRestoreOutcome{}) {
+					t.Fatalf("pass %d outcome = %+v, want zero (no restore, no recheck failure)", pass, out)
+				}
+			}
+			if store.writes != 0 {
+				t.Fatalf("restoreRoute issued %d write(s) on a parked bead", store.writes)
+			}
+		})
+	}
+}
+
+// TestRouteRecoveryTreatsLookalikeHumanLabelsAsUnparked: the human label is
+// matched exactly (trimmed), so a differently cased or prefixed label does not
+// park a bead.
+func TestRouteRecoveryTreatsLookalikeHumanLabelsAsUnparked(t *testing.T) {
+	for _, label := range []string{"Human", "mpr-human-hold"} {
+		t.Run(label, func(t *testing.T) {
+			b := unroutedWorkBead("T-1")
+			b.Labels = []string{label}
+			cr, store := routeRecoveryRuntime(t, b)
+			if got := cr.runRouteRecoveryBackstop(backstopReasonCadence); got.restored != 1 {
+				t.Fatalf("backstop restored %d, want 1", got.restored)
+			}
+			if got := mustRoutedTo(t, store, "T-1"); got != routeRecoveryTestPool {
+				t.Fatalf("gc.routed_to = %q, want %q", got, routeRecoveryTestPool)
+			}
+		})
+	}
+}
