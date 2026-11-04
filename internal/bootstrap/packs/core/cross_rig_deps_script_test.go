@@ -25,7 +25,12 @@ var crossRigDepsEnvKeys = map[string]struct{}{
 
 func runCrossRigDeps(t *testing.T, binDir string) (string, error) {
 	t.Helper()
-	return runPackScript(t, crossRigDepsScriptPath, binDir, crossRigDepsEnvKeys, nil)
+	// The tick-budget cursor (vc-q7hn) must never land in the package dir or
+	// a live city's cache: each test gets its own cursor dir, so one test's
+	// resume point cannot become another test's starting position. Within a
+	// test the dir is shared, so repeated runs resume like consecutive ticks.
+	return runPackScript(t, crossRigDepsScriptPath, binDir, crossRigDepsEnvKeys,
+		[]string{"VOXIST_ORDER_CURSOR_DIR=" + t.TempDir()})
 }
 
 // TestCrossRigDepsUsesQueryNotClosedAfter pins the HTTP-store fix: the script
@@ -140,7 +145,7 @@ exit 0
 `)
 	outcomePath := filepath.Join(t.TempDir(), "outcome.json")
 	out, err := runPackScript(t, crossRigDepsScriptPath, binDir, crossRigDepsEnvKeys,
-		[]string{"GC_ORDER_OUTCOME_FILE=" + outcomePath})
+		[]string{"GC_ORDER_OUTCOME_FILE=" + outcomePath, "VOXIST_ORDER_CURSOR_DIR=" + t.TempDir()})
 	if err != nil {
 		t.Fatalf("a city without a bd bead store must not fail the order: %v\n%s", err, out)
 	}

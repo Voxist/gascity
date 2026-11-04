@@ -29,8 +29,15 @@ var cascadeNudgeEnvKeys = map[string]struct{}{
 
 func runCascadeNudge(t *testing.T, binDir, stateDir string) (string, error) {
 	t.Helper()
+	// The tick-budget cursor (vc-q7hn) must never land in the package dir or
+	// a live city's cache: each test gets its own cursor dir, so one test's
+	// resume point cannot become another test's starting position. Within a
+	// test the dir is shared, so repeated runs resume like consecutive ticks.
 	return runPackScript(t, cascadeNudgeScriptPath, binDir, cascadeNudgeEnvKeys,
-		[]string{"GC_PACK_STATE_DIR=" + stateDir})
+		[]string{
+			"GC_PACK_STATE_DIR=" + stateDir,
+			"VOXIST_ORDER_CURSOR_DIR=" + t.TempDir(),
+		})
 }
 
 func countNudges(t *testing.T, logPath string) (int, string) {
