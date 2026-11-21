@@ -268,6 +268,13 @@ type ReleaseOpts struct {
 	// released, and the outcome is Refused with those claims Kept. A seat's
 	// own drain-ack uses it: it must finish such work before it acks.
 	RefuseStarted bool
+	// Rec records the worktree custody a pool release leaves behind
+	// (ADR-0089 D1): the pool verb stamps gc.salvage_required and emits
+	// bead.worktree.salvage_required through it when a released bead's
+	// worktree was not disposable. Optional — nil (the zero value from
+	// ReleaseOpts{}) discards. Advisory only: recording never gates a
+	// release.
+	Rec events.Recorder
 }
 
 // ReleaseOutcome is what a release did with each claim.
@@ -379,7 +386,7 @@ func releaseListed(claims []seatWorkHit, why releaseWhy, seat releaseSeat, cfg *
 			out.Why[c.bead.ID] = failedBudget
 			continue
 		}
-		switch kept, err := releaseServed(c, workAssignmentForStore(beads.WorkStore{Store: c.store}), p, fallback); {
+		switch kept, err := releaseServed(c, workAssignmentForStore(beads.WorkStore{Store: c.store}), p, fallback, opts); {
 		case kept != "":
 			keep(c, kept)
 		case err != nil:
@@ -401,7 +408,7 @@ func releaseListed(claims []seatWorkHit, why releaseWhy, seat releaseSeat, cfg *
 // gc.detached in its one write: a probe left on the reopened bead would ride
 // into the claim's next assignment, where once its socket is gone it holds
 // the work for good.
-func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback string) (string, error) {
+func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback string, opts ReleaseOpts) (string, error) {
 	if p.pool && !liveWorkAssignmentStillReleasable(c.store, c.bead.ID, c.bead.Status, strings.TrimSpace(c.bead.Assignee)) {
 		return keptMoved, nil
 	}
@@ -412,7 +419,7 @@ func releaseServed(c seatWorkHit, wa workAssignment, p releasePolicy, fallback s
 	}
 	clearDetached := strings.TrimSpace(c.bead.Metadata[detachedProbeMetadataKey]) != ""
 	if p.pool {
-		if !releaseOrphanedPoolAssignment(c.store, c.bead, clearDetached) {
+		if !releaseOrphanedPoolAssignment(c.store, c.bead, clearDetached, opts.Rec) {
 			return keptMoved, nil
 		}
 		return "", nil
