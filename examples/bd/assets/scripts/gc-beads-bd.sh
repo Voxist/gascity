@@ -1469,10 +1469,18 @@ heal_interrupted_bootstrap() {
 # on (see finish_bd_schema_migrations): this init's ensure_database_registered
 # created it, so creating it was consent for its schema, or
 # heal_interrupted_bootstrap just reset an interrupted bootstrap of it, whose
-# discarded migrations the step re-runs. Any other database already existed
-# on its server before this init, and clients gc cannot see may depend on it.
+# discarded migrations the step re-runs, or op_init's fall-through just ran bd
+# init to seed a schema the database did not have (INIT_SEEDED_SCHEMA), whose
+# migrations a forced init can leave unfinished (ga-2hgoz). Any other database
+# already existed on its server before this init, and clients gc cannot see
+# may depend on it.
+#
+# INIT_SEEDED_SCHEMA is set only after that bd init returns, on the one path
+# that runs it because the schema was missing or the database empty, so no
+# client can have been using a schema the step would promote.
+INIT_SEEDED_SCHEMA=false
 init_bootstraps_database() {
-    [ "$INIT_CREATED_DATABASE" = true ] || [ "$INIT_HEALED_BOOTSTRAP" = true ]
+    [ "$INIT_CREATED_DATABASE" = true ] || [ "$INIT_HEALED_BOOTSTRAP" = true ] || [ "$INIT_SEEDED_SCHEMA" = true ]
 }
 
 # finish_bd_schema_migrations completes the schema of a database this init is
@@ -5190,6 +5198,9 @@ op_init() {
     else
         run_bd_init_pinned "$dir" "$prefix" "$dolt_database" "$host" "${bd_init_force:+true}"
     fi
+    # This init seeded the schema itself, so finishing its migrations below is
+    # part of the bootstrap (init_bootstraps_database).
+    INIT_SEEDED_SCHEMA=true
 
     # Release the init lock promptly rather than holding it through the
     # post-init verification below: once run_bd_init_pinned has returned, the

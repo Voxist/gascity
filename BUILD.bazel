@@ -142,6 +142,7 @@ go_library(
         "schemas/bd/result.schema.json",
         "schemas/beads/health/result.schema.json",
         "schemas/beads/metadata-cas/result.schema.json",
+        "schemas/beads/state/result.schema.json",
         "schemas/build-image/result.schema.json",
         "schemas/cities/list/result.schema.json",
         "schemas/cities/result.schema.json",

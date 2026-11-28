@@ -1339,6 +1339,16 @@ func TestDoSlingNudgePoolUsesCityStoreForSessionBeads(t *testing.T) {
 	prevPoller := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prevPoller })
+	// A queued nudge opens the city's nudges store itself; keep it on the
+	// in-memory city store so the test never opens, or starts, a real Dolt.
+	prevNudgeOpen := openOwnedNudgeBeadStore
+	openOwnedNudgeBeadStore = func(path string) (beads.NudgesStore, beads.Store) {
+		if path != deps.CityPath {
+			t.Fatalf("openOwnedNudgeBeadStore(%q), want %q", path, deps.CityPath)
+		}
+		return beads.NudgesStore{Store: cityStore}, nil
+	}
+	t.Cleanup(func() { openOwnedNudgeBeadStore = prevNudgeOpen })
 
 	doSlingNudge(&a, deps.CityName, deps.CityPath, cfg, sp, deps.Store, "", stdout, stderr)
 	if strings.Contains(stdout.String(), "No running sessions") || strings.Contains(stderr.String(), "poke failed") {
