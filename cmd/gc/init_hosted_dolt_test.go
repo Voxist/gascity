@@ -912,9 +912,6 @@ version = "^1.4"
 	// point under test -- that ownership resolution runs, and cleanly finds
 	// nothing to journal, before ever touching the uninstalled remote
 	// import -- still holds; it just no longer produces a pending record.
-	// Upstream expects a pending freshScopeTransportDefault/local ownership
-	// entry here. The fork's no-signal default is classic gc-managed (ga-m07q9),
-	// which records no provider-scope ownership at all.
 	if entry, owned, err := providerScopeOwnership(city, city); err != nil || owned {
 		t.Fatalf("ownership = (%+v, %t, %v), want not owned (classic gc-managed)", entry, owned, err)
 	}

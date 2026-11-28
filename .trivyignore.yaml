@@ -101,6 +101,9 @@ vulnerabilities:
   # do-not-merge/cherry-pick-not-approved, and there is no release-1.36
   # cherry-pick. 2026-12-17 is the day after v1.38.0 GA, so the re-check falls
   # once either the 12-15 patch release or 1.38.0 is out.
+  # Re-checked 2026-11-28: v1.37.3 has shipped (Go 1.26.11) but is still on x/net
+  # v0.57.0 and x/text v0.40.0, so it carries all three findings; the 2026-12-17
+  # horizon stands.
   #
   # Every binary this image rebuilds from source now carries patched modules,
   # so none of them is waived for a finding the rebuild clears.
