@@ -1667,8 +1667,13 @@ func TestInstallOverlayUpgradesBareGCGeminiSettings(t *testing.T) {
 	if !strings.Contains(merged, sessionStart) {
 		t.Fatalf("converged gemini SessionStart command does not use %s (%q):\n%s", gcInvocationToken, sessionStart, merged)
 	}
-	if bare := `"gc prime --hook --hook-format gemini"`; strings.Contains(merged, bare) {
-		t.Fatalf("bare gc SessionStart entry survived the gemini merge (%q):\n%s", bare, merged)
+	for _, bare := range []string{
+		`SessionStart gc prime --hook --hook-format gemini`, // the stale SessionStart command
+		`"gc prime --hook --hook-format gemini"`,            // the stale bare prime hook
+	} {
+		if strings.Contains(merged, bare) {
+			t.Fatalf("bare gc entry survived the gemini merge (%q):\n%s", bare, merged)
+		}
 	}
 }
 
