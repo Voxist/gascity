@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -236,6 +237,63 @@ func TestResolveProviderOwnedProjectIdentityTarget(t *testing.T) {
 		}
 		if target.Host != proxyendpoint.Host || target.Port != "45123" || target.Database != "hq" {
 			t.Fatalf("target = %+v, want canonical endpoint %s:45123/hq", target, proxyendpoint.Host)
+		}
+	})
+
+	t.Run("proxied local identity session dials the data port through BDPROXY1", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope, metadataPath := proxiedScope(t, "proxy-root")
+		root := filepath.Join(scope, ".beads", "proxy-root")
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// The shape bd writes when its proxy starts: 64 hex characters.
+		secret := strings.Repeat("6a1f0c3e", 8)
+		if err := os.WriteFile(filepath.Join(root, "proxy.secret"), []byte(secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		listener := listenOnRandomPort(t)
+		t.Cleanup(func() { _ = listener.Close() })
+		port := listener.Addr().(*net.TCPAddr).Port
+		record := makeProxyRecord(t, root, 4247, port)
+		writeProxyRecord(t, root, record)
+		target, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(
+			metadataPath, scope, "hq", "", processTable(record, true, proxyArgv(root), record.Birth),
+		)
+		if err != nil {
+			t.Fatalf("resolve provider-owned target: %v", err)
+		}
+		if !strings.EqualFold(target.DoltMode, "proxied-server") {
+			t.Fatalf("target.DoltMode = %q, want proxied-server so the identity session dials through the proxy root", target.DoltMode)
+		}
+		// A bd proxy reads the client's hello before any MySQL byte. The
+		// fixture reads the hello's prefix and hangs up, as bd does on a hello
+		// it cannot verify; a plain MySQL client sends nothing and waits for a
+		// greeting instead.
+		const helloPrefix = "BDPROXY1 "
+		firstBytes := make(chan string, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				firstBytes <- ""
+				return
+			}
+			defer conn.Close() //nolint:errcheck
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			buf := make([]byte, len(helloPrefix))
+			n, _ := io.ReadFull(conn, buf)
+			firstBytes <- string(buf[:n])
+		}()
+		if _, err := ensureManagedDoltProjectIDAtTarget(metadataPath, target, scope, events.Discard); err == nil {
+			t.Fatal("ensureManagedDoltProjectIDAtTarget succeeded against a proxy that refused the hello")
+		}
+		select {
+		case got := <-firstBytes:
+			if got != helloPrefix {
+				t.Fatalf("proxy data port first bytes = %q, want the BDPROXY1 hello %q", got, helloPrefix)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the identity session never dialed the proxy data port")
 		}
 	})
 

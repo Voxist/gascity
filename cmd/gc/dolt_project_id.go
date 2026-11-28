@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,7 +21,9 @@ import (
 	"github.com/gastownhall/gascity/internal/doltpool"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/fsys"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/spf13/cobra"
+	beadslib "github.com/steveyegge/beads"
 )
 
 type managedDoltProjectIDReport struct {
@@ -189,11 +192,21 @@ func ensureManagedDoltProjectIDAtTarget(metadataPath string, target contract.Dol
 	}
 	metadataOK := metadataProjectID != ""
 
-	// Pooled handle owned by internal/doltpool; do not Close.
+	// TCP and socket handles are pooled by internal/doltpool and never
+	// closed here. A proxied-server scope's TCP endpoint is its bd proxy's
+	// data port, which serves only a BDPROXY1-authenticated connection, so it
+	// gets a private handle that dials through the proxy root and is closed
+	// before return.
 	var db *sql.DB
-	if target.Socket != "" {
+	switch {
+	case target.Socket != "":
 		db, err = managedDoltOpenDatabaseSocket(target.Socket, target.User, database)
-	} else {
+	case strings.EqualFold(strings.TrimSpace(target.DoltMode), "proxied-server"):
+		db, err = providerOwnedProxyOpenDatabase(scopeRoot, target.Host, target.Port, target.User, database)
+		if err == nil {
+			defer db.Close() //nolint:errcheck // private handle; nothing to report after the identity work
+		}
+	default:
 		db, err = managedDoltOpenDatabase(target.Host, target.Port, target.User, database)
 	}
 	if err != nil {
@@ -721,6 +734,63 @@ func managedDoltOpenDatabase(host, port, user, database string) (*sql.DB, error)
 		return nil, fmt.Errorf("missing database")
 	}
 	return doltpool.Open(host, port, user, managedDoltPassword(), database)
+}
+
+// providerOwnedProxyDriverTimeout is the driver-level socket deadline for a
+// proxied identity session. It sits above the 5s context budget
+// ensureManagedDoltProjectIDAtTarget carries, so the context ends a slow
+// session and this is only the backstop.
+const providerOwnedProxyDriverTimeout = 10 * time.Second
+
+// providerOwnedProxyOpenDatabase opens a private *sql.DB, which the caller
+// closes, against a bd proxy's data port for one scope. Every connection is
+// dialed by beadslib.DialProxyData under the proxy root
+// proxyendpoint.ProviderRoot resolves for scopeRoot: the data port requires
+// the BDPROXY1 hello before any MySQL byte, and a plain MySQL dial stalls
+// until the caller's deadline. bd's library reads the proxy secret; gc never
+// does. The handle stays out of internal/doltpool because bd's idle watcher
+// counts every open connection, and a pooled idle one would defer the proxy's
+// retirement.
+func providerOwnedProxyOpenDatabase(scopeRoot, host, port, user, database string) (*sql.DB, error) {
+	root, err := proxyendpoint.ProviderRoot(scopeRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve provider-owned proxy root for %s: %w", scopeRoot, err)
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		host = proxyendpoint.Host
+	}
+	portNum, err := strconv.Atoi(strings.TrimSpace(port))
+	if err != nil || portNum <= 0 {
+		return nil, fmt.Errorf("invalid proxy data port %q for %s", port, scopeRoot)
+	}
+	user = strings.TrimSpace(user)
+	if user == "" {
+		user = "root"
+	}
+	database = strings.TrimSpace(database)
+	if database == "" {
+		return nil, fmt.Errorf("missing database")
+	}
+	cfg := mysql.NewConfig()
+	cfg.User = user
+	cfg.Passwd = managedDoltPassword()
+	cfg.Net = "tcp"
+	cfg.Addr = net.JoinHostPort(host, strconv.Itoa(portNum))
+	cfg.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return beadslib.DialProxyData(ctx, root, host, portNum)
+	}
+	cfg.DBName = database
+	cfg.Timeout = providerOwnedProxyDriverTimeout
+	cfg.ReadTimeout = providerOwnedProxyDriverTimeout
+	cfg.WriteTimeout = providerOwnedProxyDriverTimeout
+	cfg.AllowNativePasswords = true
+	cfg.ParseTime = true
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("opening proxied dolt connection to %s/%s: %w", cfg.Addr, database, err)
+	}
+	return sql.OpenDB(connector), nil
 }
 
 func managedDoltOpenDatabaseSocket(socket, user, database string) (*sql.DB, error) {
