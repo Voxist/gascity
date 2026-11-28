@@ -297,6 +297,60 @@ func TestResolveProviderOwnedProjectIdentityTarget(t *testing.T) {
 		}
 	})
 
+	t.Run("proxied external identity session dials the upstream without the proxy hello", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope, metadataPath := proxiedScope(t, "proxy-root")
+		// An externally bound proxied scope: bd's provider sidecar carries the
+		// external upstream, a plain MySQL server with its own credentials.
+		sidecarPath := proxyendpoint.SidecarPath(filepath.Join(scope, ".beads"))
+		raw, err := os.ReadFile(sidecarPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sidecar map[string]any
+		if err := json.Unmarshal(raw, &sidecar); err != nil {
+			t.Fatal(err)
+		}
+		sidecar["external"] = map[string]any{"host": "db.example.internal", "port": 3307, "user": "ext-user"}
+		data, err := json.Marshal(sidecar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sidecarPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(metadataPath, scope, "hq", "", proxyendpoint.ProcessTable{})
+		if err != nil {
+			t.Fatalf("resolve provider-owned target: %v", err)
+		}
+		if !target.External || target.Host != "db.example.internal" || target.Port != "3307" {
+			t.Fatalf("target = %+v, want the external upstream db.example.internal:3307", target)
+		}
+		if !strings.EqualFold(target.DoltMode, "proxied-server") {
+			t.Fatalf("target.DoltMode = %q, want proxied-server (the case the proxy dial must not catch)", target.DoltMode)
+		}
+		if identitySessionDialsThroughProxy(target) {
+			t.Fatal("an externally bound proxied scope would be sent the BDPROXY1 hello; its upstream is plain MySQL")
+		}
+	})
+
+	t.Run("identity session proxy dial covers only a local proxied TCP binding", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			target contract.DoltConnectionTarget
+			want   bool
+		}{
+			{"local proxied", contract.DoltConnectionTarget{DoltMode: "proxied-server", Host: "127.0.0.1", Port: "45123"}, true},
+			{"external proxied", contract.DoltConnectionTarget{DoltMode: "proxied-server", Host: "db.example.internal", Port: "3307", External: true}, false},
+			{"proxied socket", contract.DoltConnectionTarget{DoltMode: "proxied-server", Socket: "/run/dolt/x.sock"}, false},
+			{"direct", contract.DoltConnectionTarget{Host: "127.0.0.1", Port: "3306"}, false},
+		} {
+			if got := identitySessionDialsThroughProxy(tc.target); got != tc.want {
+				t.Errorf("%s: identitySessionDialsThroughProxy = %t, want %t", tc.name, got, tc.want)
+			}
+		}
+	})
+
 	t.Run("proxied local follows ProviderRoot environment precedence", func(t *testing.T) {
 		clearProxyEnvironment(t)
 		scope, metadataPath := proxiedScope(t, "persisted/proxy-root")

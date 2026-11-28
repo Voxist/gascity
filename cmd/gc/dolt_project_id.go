@@ -193,15 +193,15 @@ func ensureManagedDoltProjectIDAtTarget(metadataPath string, target contract.Dol
 	metadataOK := metadataProjectID != ""
 
 	// TCP and socket handles are pooled by internal/doltpool and never
-	// closed here. A proxied-server scope's TCP endpoint is its bd proxy's
-	// data port, which serves only a BDPROXY1-authenticated connection, so it
-	// gets a private handle that dials through the proxy root and is closed
-	// before return.
+	// closed here. A local proxied-server scope's TCP endpoint is its bd
+	// proxy's data port, which serves only a BDPROXY1-authenticated
+	// connection, so it gets a private handle that dials through the proxy
+	// root and is closed before return (identitySessionDialsThroughProxy).
 	var db *sql.DB
 	switch {
 	case target.Socket != "":
 		db, err = managedDoltOpenDatabaseSocket(target.Socket, target.User, database)
-	case strings.EqualFold(strings.TrimSpace(target.DoltMode), "proxied-server"):
+	case identitySessionDialsThroughProxy(target):
 		db, err = providerOwnedProxyOpenDatabase(scopeRoot, target.Host, target.Port, target.User, database)
 		if err == nil {
 			defer db.Close() //nolint:errcheck // private handle; nothing to report after the identity work
@@ -734,6 +734,18 @@ func managedDoltOpenDatabase(host, port, user, database string) (*sql.DB, error)
 		return nil, fmt.Errorf("missing database")
 	}
 	return doltpool.Open(host, port, user, managedDoltPassword(), database)
+}
+
+// identitySessionDialsThroughProxy reports whether an identity session for
+// target must dial through its scope's bd proxy root. Only a local
+// proxied-server binding resolves to the proxy's own data port, which serves
+// only a BDPROXY1-authenticated connection. An externally bound proxied scope
+// resolves to its external Dolt upstream (the sidecar's external block), a
+// plain MySQL server that must not be sent the proxy hello; a socket target is
+// dialed by its socket.
+func identitySessionDialsThroughProxy(target contract.DoltConnectionTarget) bool {
+	return target.Socket == "" && !target.External &&
+		strings.EqualFold(strings.TrimSpace(target.DoltMode), "proxied-server")
 }
 
 // providerOwnedProxyDriverTimeout is the driver-level socket deadline for a
