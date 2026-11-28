@@ -29,8 +29,8 @@ const nativePoolReadTimeoutDefault = 60 * time.Second
 // withNativePoolReadTimeoutDefault raises the library's per-I/O read deadline
 // to nativePoolReadTimeoutDefault for one open, unless the operator configured
 // a deadline the library will actually use, through the env or the workspace
-// config.yaml. The caller holds nativeDoltOpenEnvMu (it runs inside an open
-// window); the returned func restores the env exactly as it was.
+// config.yaml. The caller runs inside an open's environment projection
+// window; the returned func restores the env exactly as it was.
 //
 // THE PER-ATTEMPT DEADLINE MUST BE LONG RELATIVE TO A SLOW READ. The library
 // defaults the deadline to 10s, and withReadRetryContext classifies the

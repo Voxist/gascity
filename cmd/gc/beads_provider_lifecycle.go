@@ -100,6 +100,26 @@ func isBreakerOpenError(err error) bool {
 		strings.Contains(s, "server appears down, failing fast")
 }
 
+// isDataReadFailureError reports whether a provider health error is the data-read
+// probe's verdict (gc-beads-bd.sh health_data_read_gate) that a pre-existing
+// table cannot be read. Restarting the server cannot restore a lost chunk.
+func isDataReadFailureError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "dolt data read probe failed:")
+}
+
+// healthErrorSkipsRecover reports whether a provider health error must be
+// returned as-is instead of triggering recover:
+//   - an open bd circuit breaker means a recovery is already in flight (#2533
+//     clears the breaker on kill); recovering again would re-trip the breaker
+//     and re-desync the PID.
+//   - a data-read failure is not something recover can fix, and the helper's
+//     recovery path reports success without re-running the probe: recovering
+//     would replace the failure with a green health check on data that is
+//     still unreadable.
+func healthErrorSkipsRecover(err error) bool {
+	return isBreakerOpenError(err) || isDataReadFailureError(err)
+}
+
 func cityDoltConfigHasLifecycleFields(cfg config.DoltConfig) bool {
 	return cfg.Host != "" ||
 		cfg.Port != 0 ||
@@ -161,6 +181,13 @@ var (
 	initDirIfReadyInitAndHookDir      = initAndHookDir
 	initDirIfReadyWaitForManagedDolt  = waitForManagedDoltInitReady
 	initAndHookDirWaitForScopeReady   = waitForBeadsScopeReadyAfterRecovery
+	// startBeadsLifecycleInitRig is how the bead lifecycle initializes each
+	// rig, replaced by the tests that pin how it treats a rig it cannot serve.
+	// It defaults to startBeadsLifecycleInitAndHookDir, so a test that stubs
+	// the lifecycle's init seam reaches the rig inits too.
+	startBeadsLifecycleInitRig = func(cityPath, dir, prefix string) error {
+		return startBeadsLifecycleInitAndHookDir(cityPath, dir, prefix)
+	}
 )
 
 // startBeadsLifecycleEnsureProvider and startBeadsLifecycleInitAndHookDir are
@@ -207,7 +234,13 @@ func isRetryableManagedDoltLifecycleError(err error) bool {
 // which holds the city to that record. Rigs must have absolute paths before
 // calling (resolve relative paths first).
 func startBeadsLifecycle(cityPath, _ string, cfg *config.City, stderr io.Writer) error {
-	if err := startBeadsLifecycleResolvingCityDatabase(cityPath, cfg, stderr, nil); err != nil {
+	err := startBeadsLifecycleResolvingCityDatabase(cityPath, cfg, stderr, nil)
+	// Init migrates only a database it is bootstrapping. Name every other
+	// one whose schema differs from the linked beads library's, with the
+	// command an operator runs, whether or not the lifecycle succeeded: a
+	// city store the pinned bd cannot open is one way it fails.
+	writeBdSchemaNotices(stderr, "warning: ", bdSchemaNoticesFor(cityPath, cfg))
+	if err != nil {
 		return err
 	}
 	// The binding boot leaves behind is the one every reload must keep.
@@ -340,9 +373,19 @@ func startBeadsLifecycleResolvingCityDatabase(cityPath string, cfg *config.City,
 			continue
 		}
 		prefix := cfg.Rigs[i].EffectivePrefix()
-		if err := startBeadsLifecycleInitAndHookDir(cityPath, cfg.Rigs[i].Path, prefix); err != nil {
-			_, _ = fmt.Fprintf(stderr, "gc: rig %q bead store init failed — rig offline until next gc restart: %v\n",
-				cfg.Rigs[i].Name, err)
+		if err := startBeadsLifecycleInitRig(cityPath, cfg.Rigs[i].Path, prefix); err != nil {
+			// A rig whose database the pinned bd cannot open because of its
+			// schema waits for an operator to migrate it (init migrates only
+			// a database it is bootstrapping). Like any other rig init
+			// failure it degrades that rig rather than take the whole city
+			// down; only the message differs.
+			var unserved *bdSchemaUnservedError
+			if errors.As(err, &unserved) {
+				fmt.Fprintf(stderr, "init rig %q beads: %v; leaving the rig unserved until its database is migrated\n", cfg.Rigs[i].Name, err) //nolint:errcheck // best-effort stderr
+			} else {
+				_, _ = fmt.Fprintf(stderr, "gc: rig %q bead store init failed — rig offline until next gc restart: %v\n",
+					cfg.Rigs[i].Name, err)
+			}
 			degradedRigs = append(degradedRigs, cfg.Rigs[i].Name)
 		}
 	}
@@ -1128,7 +1171,7 @@ func initAndHookDirResolvingDatabase(cityPath, dir, prefix string, bootStore *ci
 			return fmt.Errorf("sync managed dolt port mirrors after init: %w", err)
 		}
 		if err := initAndHookDirWaitForScopeReady(context.Background(), dir, cityPath, time.Now().Add(10*time.Second)); err != nil {
-			return fmt.Errorf("waiting for initialized bead scope readiness: %w", err)
+			return scopeReadinessError(cityPath, dir, err)
 		}
 		// Strong post-init validation: confirm the canonical database
 		// actually exists on the running Dolt server. The scope-ready
@@ -1524,29 +1567,26 @@ func runProviderOwnedScopesLifecycleOpReportingFailures(parent context.Context, 
 		return nil, err
 	}
 	everyScope := providerOwnedOpVisitsEveryScope(op)
+	fan := providerFanOutFor(parent, op)
 	var failures []error
-	var failed []string
-	for _, scopeRoot := range scopes {
-		owned, err := scopeProviderOwned(cityPath, scopeRoot)
-		if err == nil && !owned {
+	var failed, notProbed []string
+	for _, scopeRoot := range fan.rotate(scopes) {
+		visit, err := visitProviderOwnedScope(parent, cityPath, scopeRoot, op, fan)
+		if visit == scopeDeferred {
+			notProbed = append(notProbed, scopeRoot)
 			continue
 		}
-		if err == nil && op == "health" && beadsScopeIdleRetired(scopeRoot) {
-			// The proxy retired on its idle timeout. That is healthy, and a
-			// ping would only restart it for another idle period.
+		if visit == scopeSkipped || err == nil {
 			continue
-		}
-		if err == nil {
-			err = runProviderOwnedScopeLifecycleOpContext(parent, cityPath, scopeRoot, op)
-			if err == nil {
-				continue
-			}
 		}
 		failed = append(failed, scopeRoot)
 		err = fmt.Errorf("provider-owned scope %q %s: %w", scopeRoot, op, err)
 		if !everyScope {
 			return failed, err
 		}
+		failures = append(failures, err)
+	}
+	if err := fan.recordSweep(notProbed); err != nil {
 		failures = append(failures, err)
 	}
 	return failed, errors.Join(failures...)
@@ -1567,16 +1607,18 @@ func runProviderOwnedScopeRootsLifecycleOp(parent context.Context, cityPath stri
 }
 
 // recoverUnhealthyProviderOwnedScopes recovers only the scopes whose health
-// failed and then re-checks only those. It returns the joined error of whatever
-// is still unhealthy.
+// failed, the scope that has waited longest since its last recover first, and
+// then re-checks only those that it recovered. Every started
+// recover, whether it failed or succeeded, gets its confirming probe. It
+// returns the joined error of whatever is still unhealthy, including a scope
+// whose recover failed or whose recovery was skipped by its cooldown or the
+// call's fan-out budget, and a sweep that left scopes unprobed.
 func recoverUnhealthyProviderOwnedScopes(ctx context.Context, cityPath string, unhealthy []string) error {
-	if len(unhealthy) == 0 {
-		return nil
-	}
-	if err := runProviderOwnedScopeRootsLifecycleOp(ctx, cityPath, unhealthy, "recover"); err != nil {
-		return err
-	}
-	return runProviderOwnedScopeRootsLifecycleOp(ctx, cityPath, unhealthy, "health")
+	fan := providerFanOutFor(ctx, "health")
+	started, skips, failures := startProviderOwnedRecovers(ctx, cityPath, unhealthy, fan)
+	confirmErr := runProviderOwnedScopeRootsLifecycleOp(ctx, cityPath, started, "health")
+	errs := append(append(failures, skips...), confirmErr, fan.incompleteErr())
+	return errors.Join(errs...)
 }
 
 // hasProviderOwnedRigScope reports whether any non-city scope op would visit
@@ -1845,6 +1887,8 @@ func providerScriptTraceDir(environ []string) string {
 // runProviderOwnedOpStrict differs from the legacy generic provider runner:
 // an exit status of 2 is a provider failure for a scope GC has explicitly
 // handed to the provider, never an invitation to fall back to GC lifecycle.
+// Where the platform cannot exec the bundled gc-beads-bd script, gc's native
+// form of it runs in its place (builtinProviderOwnedOp).
 func runProviderOwnedOpStrict(parent context.Context, timeout time.Duration, script string, environ []string, args ...string) error {
 	op := "provider operation"
 	if len(args) > 0 {
@@ -1852,14 +1896,21 @@ func runProviderOwnedOpStrict(parent context.Context, timeout time.Duration, scr
 	}
 	ctx, cancel := providerLifecycleContext(parent, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, script, args...)
-	cmd.WaitDelay = 2 * time.Second
-	prepareProviderOpCommand(cmd)
-	cmd.Env = environ
 	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	start := time.Now()
-	err := cmd.Run()
+	var start time.Time
+	var err error
+	if native := builtinProviderOwnedOp(script, environ); native != nil {
+		start = time.Now()
+		err = native(ctx, environ, &stderr, args)
+	} else {
+		cmd := exec.CommandContext(ctx, script, args...)
+		cmd.WaitDelay = 2 * time.Second
+		prepareProviderOpCommand(cmd)
+		cmd.Env = environ
+		cmd.Stderr = &stderr
+		start = time.Now()
+		err = cmd.Run()
+	}
 	traceProviderScriptCall(script, providerScriptTraceDir(environ), args, start, err)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -2504,6 +2555,7 @@ func healthBeadsProviderContext(ctx context.Context, cityPath string, waitForSco
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx = withProviderFanOut(ctx, cityPath)
 	if owned, err := cityScopeProviderOwned(cityPath); err != nil {
 		return err
 	} else if owned {
@@ -2567,11 +2619,7 @@ func healthBeadsProviderContext(ctx context.Context, cityPath string, waitForSco
 				if !owned {
 					return err
 				}
-				// Breaker-aware preflight: if the bd circuit breaker is
-				// open, a recovery is already in flight (#2533 clears the
-				// breaker on kill). Skip recover here so the next restart
-				// doesn't re-trip the breaker and re-desync the PID.
-				if isBreakerOpenError(err) {
+				if healthErrorSkipsRecover(err) {
 					return err
 				}
 			}
@@ -2771,6 +2819,10 @@ type doltRuntimeState struct {
 	// SPAWN TIME can tell them apart — env read later can have changed, and
 	// process topology alone cannot.
 	Watchdog bool `json:"watchdog,omitempty"`
+
+	// InfraScope names the transient systemd user scope unit the server was
+	// started in (see infraArgv); empty when it was started unscoped.
+	InfraScope string `json:"infra_scope,omitempty"`
 }
 
 // currentDoltPort returns the controller-managed Dolt port for the city.
@@ -2894,7 +2946,12 @@ func managedDoltRuntimeProcessOwned(state doltRuntimeState, layout managedDoltRu
 	if known && len(holders) > 0 && !heldByState {
 		return false
 	}
-	owned, deleted := inspectManagedDoltOwnership(state.PID, layout)
+	owned, deleted, err := inspectManagedDoltOwnership(state.PID, layout)
+	if err != nil {
+		// Ownership undecided: refuse to adopt the process as ours. This gate
+		// only grants trust, so declining is the safe direction.
+		return false
+	}
 	if deleted {
 		return false
 	}
@@ -3943,6 +4000,12 @@ func providerLifecycleProcessEnvWithError(cityPath, provider string) ([]string, 
 	if _, _, err := providerScopeOwnership(cityPath, cityPath); err != nil {
 		return nil, err
 	}
+	// The base env passes this process's GC_SESSION_ID through. City
+	// infrastructure scoping depends on it: an agent's gc autostarts the store
+	// via the provider script (gc-beads-bd.sh start -> gc dolt-state
+	// start-managed), and that inner gc knows it was started from a session,
+	// and so scopes the Dolt server, only through this variable. Pinned by
+	// TestProviderLifecycleEnvCarriesSessionIdentity.
 	env, err := cityRuntimeProcessEnvWithError(cityPath)
 	if err != nil {
 		return nil, err

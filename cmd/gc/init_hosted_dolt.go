@@ -682,7 +682,7 @@ func applyInitHostedDoltCanonicalConfig(fs fsys.FS, cityPath, issuePrefix string
 	}
 	// Reached only when opts.enabled(), i.e. an explicit --dolt-host endpoint.
 	// That binding names an upstream someone else runs, so the scope is direct
-	// by construction and never takes the fresh proxied default.
+	// by construction and never takes the fresh-scope default.
 	if err := enforceCanonicalScopeMetadataForInit(fs, cityPath, strings.TrimSpace(opts.Database), "server"); err != nil {
 		return fmt.Errorf("writing canonical metadata: %w", err)
 	}

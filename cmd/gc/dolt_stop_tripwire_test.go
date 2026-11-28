@@ -75,9 +75,10 @@ func TestManagedDoltStopCallSiteTripwire(t *testing.T) {
 	want := map[string]int{
 		"beads_provider_lifecycle.go":            8,  // the provider lifecycle itself: start/health/ensure-ready/stop/shutdown; the health path's former direct recover call now routes through runGuardedManagedDoltRecover instead, so it no longer counts here
 		"managed_dolt_implicit_recovery_gate.go": 1,  // recoverManagedBDCommandForScope: the bd runner's transport-recovery use site (ga-lc97s); it freeze-checks the command's scope, then calls recoverManagedBDCommand, which applies the stopped-city gate and the choke-point guard
+		"cmd_agent_script.go":                    1,  // runProviderOpCommand runs an agent script's shell action in its own process group; it takes no op, pid or port and cannot address managed Dolt
 		"cmd_beads_city.go":                      1,  // `gc beads city` endpoint change: explicit operator command
 		"cmd_dolt_state.go":                      2,  // `gc dolt-state stop-managed` / `recover-managed`: explicit, run by the provider script
-		"cmd_stop.go":                            3,  // `gc stop`: explicit city shutdown
+		"cmd_stop.go":                            2,  // `gc stop`: explicit city shutdown; retireBeadStoreForStop is the one store stop for both the controller-acknowledged and the no-controller paths
 		"cmd_supervisor.go":                      3,  // the supervisor stopping a city, or cleaning up a failed start
 		"dolt_delivery_window.go":                2,  // the controller's own start-up delivery window
 		"dolt_recover_gate.go":                   1,  // managedDoltRecoverRunner's own provider-op call: the ONE remaining primitive call site for recovery, reachable only via runGuardedManagedDoltRecover's liveness check and cooldown (ga-amol9's #212 choke point, landed here by merge)
@@ -152,9 +153,11 @@ func TestManagedDoltEnvCarriesNoSessionIdentity(t *testing.T) {
 	}
 }
 
-// managedDoltServerSpawn matches an exec.Command that starts a managed Dolt
-// server or the watchdog process that supervises one.
-var managedDoltServerSpawn = regexp.MustCompile(`exec\.Command\((watchdogExecutable|"dolt", "sql-server")`)
+// managedDoltServerSpawn matches an exec.Command, or an infraCommand (the same
+// command, wrapped in a `systemd-run --user --scope` that execs it with the
+// environment given), that starts a managed Dolt server or the watchdog process
+// that supervises one.
+var managedDoltServerSpawn = regexp.MustCompile(`(exec\.Command|infraCommand)\((managedDoltInfraDescription\(\w+\), )?(watchdogExecutable|"dolt", "sql-server")`)
 
 // TestEveryManagedDoltSpawnStripsSessionIdentity is the structural half of the
 // ga-fjr5f env proof: EVERY path that starts a managed Dolt server or its

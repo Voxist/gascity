@@ -36,6 +36,7 @@ any_non_deletion=0
 resync_loss_merges=()
 pushed_shas=()
 pushed_refs=()
+pushed_branches=()
 while read -r local_ref local_sha remote_ref remote_sha; do
   # Branch deletion — nothing to test, nothing to guard.
   if [ "$local_sha" = "$zero" ]; then
@@ -44,6 +45,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   any_non_deletion=1
   pushed_shas+=("$local_sha")
   pushed_refs+=("$local_ref")
+  # The ownership guard below checks the branches being pushed, not whatever
+  # this checkout has out (ga-bugldjz0).
+  case "$local_ref" in
+    refs/heads/*) pushed_branches+=("${local_ref#refs/heads/}") ;;
+  esac
   # New remote branch: no cheap base to diff against — run the suite.
   if [ "$remote_sha" = "$zero" ]; then
     go_changed=1
@@ -133,7 +139,8 @@ fi
 if [ "$any_non_deletion" -eq 1 ]; then
   # shellcheck source=../scripts/push-ownership-guard.sh disable=SC1091
   . "$repo_root/scripts/push-ownership-guard.sh"
-  if ! assert_bead_still_claimed; then
+  # ${arr[@]+...}: an empty array is an unbound variable under set -u on bash < 4.4.
+  if ! assert_bead_still_claimed ${pushed_branches[@]+"${pushed_branches[@]}"}; then
     exit 1
   fi
 fi

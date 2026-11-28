@@ -196,6 +196,8 @@ func passesClassGate[T any]() bool {
 		*ChildrenBatchLister, *ExactBatchGetter, *CachedReadExact, *ReadOnlyReporter,
 		*RowWitness, *ParentProjectionWaiter, *AbsentBlockedReader,
 		*CacheStatsReporter, *CacheLivenessReporter, *CachedLister,
+		// CtxLister is List with a deadline: a read that can neither create nor reclass.
+		*CtxLister,
 		*ConditionalAssignmentReleaser, *ConditionalAssigneeTransferer:
 		return true
 	}

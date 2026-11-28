@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sort"
 	"time"
+
+	"github.com/gastownhall/gascity/internal/platform/livefile"
 )
 
 // readRotationDir is the directory snapshot used by rotation catch-up readers.
@@ -348,7 +350,7 @@ func readFilteredCore(path string, filter Filter, failFast bool) ([]Event, []str
 		}
 	}
 
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			if len(result) == 0 && warnings == nil {
@@ -585,7 +587,7 @@ func archiveSeq(line []byte) (uint64, bool) {
 // a monotonic log and should be seq-ordered, but `continue` saves the same
 // decode without depending on that.
 func streamArchive(path string, filter Filter, fn func(Event) bool) error {
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil {
 		return err
 	}
@@ -707,7 +709,7 @@ func ReadFilteredTail(path string, filter Filter, limit int) ([]Event, error) {
 // in seq-ascending order. A missing active file is not an error: the entire
 // seq stream may already live in archives (e.g. just after a rotation).
 func tailActive(path string, filter Filter, limit int) ([]Event, error) {
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -874,7 +876,7 @@ func readFilteredTailFromFile(f *os.File, size int64, filter Filter, limit int) 
 // so a corrupt newest archive can only make the answer OLDER, never
 // silently absent when an older record exists.
 func ReadLatestMatch(path string, filter Filter) (Event, bool, []string, error) {
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil && !os.IsNotExist(err) {
 		return Event{}, false, nil, fmt.Errorf("reading events tail: %w", err)
 	}
@@ -956,7 +958,7 @@ func latestRotatedSeq(dir string) (uint64, error) {
 }
 
 func readLatestActiveSeq(path string) (uint64, error) {
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -1055,7 +1057,7 @@ func latestSeqInCompleteLines(data []byte) (uint64, bool) {
 // and any error. Returns (nil, offset, nil) if no new data is available
 // or the file doesn't exist yet. Skips malformed lines (partial writes).
 func ReadFrom(path string, offset int64) ([]Event, int64, error) {
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, offset, nil

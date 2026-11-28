@@ -93,8 +93,9 @@ func (c *City) Init(provider string) {
 // specific topology's evidence — rather than whatever the no-signal default
 // currently resolves to (ga-m07q9) — use this instead of Init so the
 // selector, not an ambient default, is what the test is honestly exercising.
+// extra flags (e.g. --storage=single) go before the city directory.
 // Like Init, it retries once on pinned bd's proxy-open stall (runInit).
-func (c *City) InitWithBeadsTransport(provider, transport, target string) {
+func (c *City) InitWithBeadsTransport(provider, transport, target string, extra ...string) {
 	c.t.Helper()
 	args := []string{"init", "--skip-provider-readiness"}
 	if provider != "" {
@@ -106,10 +107,30 @@ func (c *City) InitWithBeadsTransport(provider, transport, target string) {
 	if target != "" {
 		args = append(args, "--beads-target", target)
 	}
+	args = append(args, extra...)
 	args = append(args, c.Dir)
 	out, err := c.runInit(args...)
 	if err != nil {
 		c.t.Fatalf("gc init --beads-transport %s --beads-target %s failed: %v\n%s", transport, target, err, out)
+	}
+	c.t.Cleanup(func() {
+		c.cleanupRuntime()
+	})
+}
+
+// InitSingleStore is Init with --storage=single: the city keeps every storage
+// class on its work ledger instead of being born split, for tests whose
+// subject is single-store behavior.
+func (c *City) InitSingleStore(provider string) {
+	c.t.Helper()
+	args := []string{"init", "--skip-provider-readiness", "--storage=single"}
+	if provider != "" {
+		args = append(args, "--provider", provider)
+	}
+	args = append(args, c.Dir)
+	out, err := c.runInit(args...)
+	if err != nil {
+		c.t.Fatalf("gc init --storage=single failed: %v\n%s", err, out)
 	}
 	c.t.Cleanup(func() {
 		c.cleanupRuntime()
@@ -137,7 +158,7 @@ func (c *City) InitNoStart(provider string) {
 // InitNoStartWithBeadsTransport is InitNoStart plus an explicit
 // --beads-transport/--beads-target selector — see InitWithBeadsTransport for
 // why a fixture proving a specific topology needs this instead of InitNoStart.
-func (c *City) InitNoStartWithBeadsTransport(provider, transport, target string) {
+func (c *City) InitNoStartWithBeadsTransport(provider, transport, target string, extra ...string) {
 	c.t.Helper()
 	args := []string{"init", "--skip-provider-readiness", "--no-start"}
 	if provider != "" {
@@ -149,10 +170,29 @@ func (c *City) InitNoStartWithBeadsTransport(provider, transport, target string)
 	if target != "" {
 		args = append(args, "--beads-target", target)
 	}
+	args = append(args, extra...)
 	args = append(args, c.Dir)
 	out, err := c.runInit(args...)
 	if err != nil {
 		c.t.Fatalf("gc init --no-start --beads-transport %s --beads-target %s failed: %v\n%s", transport, target, err, out)
+	}
+	c.t.Cleanup(func() {
+		c.cleanupScaffoldOnly()
+	})
+}
+
+// InitNoStartSingleStore is InitNoStart with --storage=single, for tests
+// whose subject is single-store behavior.
+func (c *City) InitNoStartSingleStore(provider string) {
+	c.t.Helper()
+	args := []string{"init", "--skip-provider-readiness", "--no-start", "--storage=single"}
+	if provider != "" {
+		args = append(args, "--provider", provider)
+	}
+	args = append(args, c.Dir)
+	out, err := c.runInit(args...)
+	if err != nil {
+		c.t.Fatalf("gc init --no-start --storage=single failed: %v\n%s", err, out)
 	}
 	c.t.Cleanup(func() {
 		c.cleanupScaffoldOnly()

@@ -101,7 +101,9 @@ func TestLastRunUsesRowsFromPartialTierError(t *testing.T) {
 }
 
 func TestLastRunFuncWithEventFallback_UsesStoreResult(t *testing.T) {
-	want := time.Date(2026, 6, 9, 0, 23, 0, 0, time.UTC)
+	// Relative to now so the competing event stays inside the fallback's
+	// lookback; a fixed date would let Since drop it and make this vacuous.
+	want := time.Now().Add(-48 * time.Hour)
 	storeFn := func(string) (time.Time, error) { return want, nil }
 	ep := events.NewFake()
 	// Event with a later timestamp — must NOT be chosen when store succeeds.
@@ -123,7 +125,9 @@ func TestLastRunFuncWithEventFallback_UsesStoreResult(t *testing.T) {
 func TestLastRunFuncWithEventFallback_FallsBackToEvents(t *testing.T) {
 	storeFn := func(string) (time.Time, error) { return time.Time{}, nil }
 	ep := events.NewFake()
-	want := time.Date(2026, 6, 9, 0, 23, 0, 0, time.UTC)
+	// Relative to now, not a fixed date: the fallback only looks back a bounded
+	// window, so a calendar date would age out of it and fail on its own.
+	want := time.Now().Add(-36 * time.Hour)
 	ep.Record(events.Event{
 		Type:    events.OrderFired,
 		Subject: "digest-generate",
@@ -142,8 +146,8 @@ func TestLastRunFuncWithEventFallback_FallsBackToEvents(t *testing.T) {
 func TestLastRunFuncWithEventFallback_FallsBackToLatestEvent(t *testing.T) {
 	storeFn := func(string) (time.Time, error) { return time.Time{}, nil }
 	ep := events.NewFake()
-	older := time.Date(2026, 6, 8, 0, 23, 0, 0, time.UTC)
-	newer := time.Date(2026, 6, 9, 0, 23, 0, 0, time.UTC)
+	older := time.Now().Add(-60 * time.Hour)
+	newer := time.Now().Add(-36 * time.Hour)
 	ep.Record(events.Event{Type: events.OrderFired, Subject: "digest-generate", Ts: older})
 	ep.Record(events.Event{Type: events.OrderFired, Subject: "digest-generate", Ts: newer})
 
@@ -162,7 +166,8 @@ func TestLastRunFuncWithEventFallback_IgnoresOtherOrderEvents(t *testing.T) {
 	ep.Record(events.Event{
 		Type:    events.OrderFired,
 		Subject: "other-order",
-		Ts:      time.Date(2026, 6, 9, 0, 23, 0, 0, time.UTC),
+		// Recent, so only the subject mismatch can explain a zero result.
+		Ts: time.Now().Add(-36 * time.Hour),
 	})
 
 	got, err := LastRunFuncWithEventFallback(storeFn, ep)("digest-generate")
@@ -171,6 +176,92 @@ func TestLastRunFuncWithEventFallback_IgnoresOtherOrderEvents(t *testing.T) {
 	}
 	if !got.IsZero() {
 		t.Fatalf("got %s, want zero (event is for a different order)", got)
+	}
+}
+
+// The fallback's query must be bounded in time: an unbounded List makes every
+// index miss walk every rotated archive. Bounded does not mean tail-limited —
+// the lookback has to be wide enough to reach an order.fired that rotated into
+// an archive, which is the long-cooldown case the fallback exists for. These
+// tests bracket the window: 10 days back must be found, 400 days back must not.
+// They hold for any lookback between those two.
+const (
+	withinEventFallbackLookback  = 10 * 24 * time.Hour
+	beyondEventFallbackLookback  = 400 * 24 * time.Hour
+	eventFallbackLookbackSubject = "digest-generate"
+)
+
+func TestLastRunFuncWithEventFallback_IgnoresEventsBeyondLookback(t *testing.T) {
+	storeFn := func(string) (time.Time, error) { return time.Time{}, nil }
+	ep := events.NewFake()
+	ep.Record(events.Event{
+		Type:    events.OrderFired,
+		Subject: eventFallbackLookbackSubject,
+		Ts:      time.Now().Add(-beyondEventFallbackLookback),
+	})
+
+	got, err := LastRunFuncWithEventFallback(storeFn, ep)(eventFallbackLookbackSubject)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got.IsZero() {
+		t.Fatalf("got %s, want zero (event is %s old, past the bounded lookback)", got, beyondEventFallbackLookback)
+	}
+}
+
+// rotatedEventLog records one order.fired at ts, rotates it into a gzip
+// archive, and returns the live recorder (whose active log now holds only the
+// rotation anchor). The event is readable only through the archive walk.
+func rotatedEventLog(t *testing.T, subject string, ts time.Time) *events.FileRecorder {
+	t.Helper()
+	rec, err := events.NewFileRecorder(filepath.Join(t.TempDir(), "events.jsonl"), io.Discard)
+	if err != nil {
+		t.Fatalf("NewFileRecorder: %v", err)
+	}
+	t.Cleanup(func() { _ = rec.Close() })
+
+	rec.Record(events.Event{Type: events.OrderFired, Actor: "controller", Subject: subject, Ts: ts})
+	res, err := rec.ForceRotate()
+	if err != nil {
+		t.Fatalf("ForceRotate: %v", err)
+	}
+	if !res.Rotated {
+		t.Fatalf("expected the event to rotate into an archive, got %+v", res)
+	}
+	select {
+	case <-res.Done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("archive compression did not finish within 5s")
+	}
+	return rec
+}
+
+// Guards the TRAP in the bead: a tail read would miss this event, because it
+// lives in a rotated .gz, and every Fake-backed test would stay green.
+func TestLastRunFuncWithEventFallback_FindsEventInRotatedArchiveWithinLookback(t *testing.T) {
+	storeFn := func(string) (time.Time, error) { return time.Time{}, nil }
+	want := time.Now().Add(-withinEventFallbackLookback)
+	rec := rotatedEventLog(t, eventFallbackLookbackSubject, want)
+
+	got, err := LastRunFuncWithEventFallback(storeFn, rec)(eventFallbackLookbackSubject)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got.Equal(want) {
+		t.Fatalf("got %s, want %s (the order.fired sits in a rotated archive, inside the lookback)", got, want)
+	}
+}
+
+func TestLastRunFuncWithEventFallback_IgnoresArchivedEventBeyondLookback(t *testing.T) {
+	storeFn := func(string) (time.Time, error) { return time.Time{}, nil }
+	rec := rotatedEventLog(t, eventFallbackLookbackSubject, time.Now().Add(-beyondEventFallbackLookback))
+
+	got, err := LastRunFuncWithEventFallback(storeFn, rec)(eventFallbackLookbackSubject)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got.IsZero() {
+		t.Fatalf("got %s, want zero (archived event is %s old, past the bounded lookback)", got, beyondEventFallbackLookback)
 	}
 }
 
@@ -330,6 +421,21 @@ func writeOrderFiredArchive(t *testing.T, dir, stamp string, firstSeq, lastSeq u
 	}
 }
 
+// fallbackFixtureEpoch anchors the event-fallback fixtures ten days back, so
+// every fixture timestamp and archive stamp falls inside eventFallbackLookback.
+var fallbackFixtureEpoch = time.Now().UTC().Truncate(24 * time.Hour).Add(-10 * 24 * time.Hour)
+
+// fallbackFixtureDay returns midnight UTC of day n of the fixture window.
+func fallbackFixtureDay(n int) time.Time {
+	return fallbackFixtureEpoch.Add(time.Duration(n) * 24 * time.Hour)
+}
+
+// fallbackFixtureStamp formats day n of the fixture window as an event-log
+// archive stamp.
+func fallbackFixtureStamp(n int) string {
+	return fallbackFixtureDay(n).Format("20060102T150405Z")
+}
+
 // TestLastRunFuncWithEventFallback_NewestFirstStopsAtNewestArchive pins
 // vp-d7vcu on a real file recorder. The two oldest archives are not gzip, so
 // any read of them leaves a "skipped unreadable archive" warning in the log
@@ -349,19 +455,19 @@ func TestLastRunFuncWithEventFallback_NewestFirstStopsAtNewestArchive(t *testing
 		stamp             string
 		firstSeq, lastSeq uint64
 	}{
-		{"20260701T000000Z", 1, 100},
-		{"20260702T000000Z", 101, 200},
+		{fallbackFixtureStamp(0), 1, 100},
+		{fallbackFixtureStamp(1), 101, 200},
 	} {
 		name := fmt.Sprintf("events.jsonl.archive-%s-seq-%d-%d.gz", w.stamp, w.firstSeq, w.lastSeq)
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("not gzip at all"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	older := time.Date(2026, 7, 3, 9, 0, 0, 0, time.UTC)
-	newer := time.Date(2026, 7, 4, 9, 0, 0, 0, time.UTC)
-	newest := time.Date(2026, 7, 4, 21, 0, 0, 0, time.UTC)
-	writeOrderFiredArchive(t, dir, "20260703T000000Z", 201, 300, "digest-generate", older)
-	writeOrderFiredArchive(t, dir, "20260705T000000Z", 301, 400, "digest-generate", newer, newest)
+	older := fallbackFixtureDay(2).Add(9 * time.Hour)
+	newer := fallbackFixtureDay(3).Add(9 * time.Hour)
+	newest := fallbackFixtureDay(3).Add(21 * time.Hour)
+	writeOrderFiredArchive(t, dir, fallbackFixtureStamp(2), 201, 300, "digest-generate", older)
+	writeOrderFiredArchive(t, dir, fallbackFixtureStamp(4), 301, 400, "digest-generate", newer, newest)
 
 	fr, err := events.NewFileRecorder(filepath.Join(dir, "events.jsonl"), io.Discard)
 	if err != nil {
@@ -462,7 +568,7 @@ func TestLastRunFuncWithEventFallback_ActiveLogMatchBeatsArchives(t *testing.T) 
 
 	dir := t.TempDir()
 	// Unreadable, so any read of it would leave a skipped-archive warning.
-	name := "events.jsonl.archive-20260701T000000Z-seq-1-100.gz"
+	name := "events.jsonl.archive-" + fallbackFixtureStamp(0) + "-seq-1-100.gz"
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("not gzip at all"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +577,7 @@ func TestLastRunFuncWithEventFallback_ActiveLogMatchBeatsArchives(t *testing.T) 
 		t.Fatalf("NewFileRecorder: %v", err)
 	}
 	t.Cleanup(func() { fr.Close() }) //nolint:errcheck
-	active := time.Date(2026, 7, 6, 9, 0, 0, 0, time.UTC)
+	active := fallbackFixtureDay(5).Add(9 * time.Hour)
 	fr.Record(events.Event{Type: events.OrderFired, Subject: "digest-generate", Actor: "test", Ts: active})
 
 	storeFn := func(string) (time.Time, error) { return time.Time{}, nil }
@@ -499,12 +605,12 @@ func TestLastRunFuncWithEventFallback_NewestSegmentIsRotatingFile(t *testing.T) 
 	t.Cleanup(func() { runtimeHelpersLogf = oldLogf })
 
 	dir := t.TempDir()
-	older := time.Date(2026, 7, 3, 9, 0, 0, 0, time.UTC)
-	newest := time.Date(2026, 7, 5, 9, 0, 0, 0, time.UTC)
-	writeOrderFiredArchive(t, dir, "20260703T000000Z", 1, 100, "digest-generate", older)
+	older := fallbackFixtureDay(2).Add(9 * time.Hour)
+	newest := fallbackFixtureDay(4).Add(9 * time.Hour)
+	writeOrderFiredArchive(t, dir, fallbackFixtureStamp(2), 1, 100, "digest-generate", older)
 	rotating := fmt.Sprintf(`{"seq":101,"type":%q,"ts":%q,"actor":"test","subject":"digest-generate"}`+"\n",
 		events.OrderFired, newest.Format(time.RFC3339Nano))
-	if err := os.WriteFile(filepath.Join(dir, "events.jsonl.rotating-20260705T000000Z-seq-101-200"), []byte(rotating), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl.rotating-"+fallbackFixtureStamp(4)+"-seq-101-200"), []byte(rotating), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// The startup sweep would promote the rotating file to an archive; the

@@ -55,8 +55,8 @@ type Override struct {
 // ENTIRE order config fail to load → the dispatcher enumerated 0 orders → no
 // agents (vp-ia7c). Callers route the returned error to a warning sink (e.g.
 // ScanOptions.OnOverrideError) instead of failing config load. An override
-// can name an absent order because the order was retired or renamed, its own
-// file disables it, or the city's orders skip list removed it.
+// can name an absent order because the order was retired or renamed, or the
+// city's orders skip list removed it.
 //
 // The returned error (when non-nil) wraps one error per skipped override via
 // errors.Join, preserving the per-index "...not found" / "name is required"

@@ -99,8 +99,10 @@ fi
 SUSPENDED_PREFIXES=$(gc rig list --json 2>/dev/null \
     | jq -r '(.rigs // [])[] | select(.hq != true and .suspended == true) | .prefix' 2>/dev/null) || SUSPENDED_PREFIXES=""
 
+# A here-string, not a pipe: under pipefail grep -q exiting at its first match
+# can fail the producer with SIGPIPE and turn a match into a miss.
 is_suspended_id() {
-    [ -n "$SUSPENDED_PREFIXES" ] && printf '%s\n' "$SUSPENDED_PREFIXES" | grep -qxF "${1%%-*}"
+    [ -n "$SUSPENDED_PREFIXES" ] && grep -qxF -- "${1%%-*}" <<<"$SUSPENDED_PREFIXES"
 }
 
 # convert_external_deps <closed-id> <deps-json> converts each external
