@@ -535,7 +535,7 @@ _pog_assert_branch_claimed() {
                 # No bounding tool, so "0 timed out" is a property of this host,
                 # not evidence the store was responsive. Say so rather than let
                 # the tally imply a budget was applied.
-                echo "push-ownership-guard: BLOCKED — bd show $id failed on all $POG_READ_ATTEMPTS attempts (${_pog_f:-0} errored). NOTE: neither \`timeout\` nor \`gtimeout\` is on PATH, so POG_TIMEOUT_SECONDS enforced nothing and a slow store is indistinguishable from a failing one here — install GNU coreutils to get that distinction back (ga-6kev4). Re-run the push first; if it keeps failing, bd/Dolt needs attention. Last resort: git push --no-verify" >&2
+                echo "push-ownership-guard: BLOCKED — bd show $id failed after $POG_READ_ATTEMPTS attempts (${_pog_f:-0} errored; the bead may be absent from this store, or bd/Dolt may be unreachable), so ownership cannot be verified. NOTE: neither \`timeout\` nor \`gtimeout\` is on PATH, so POG_TIMEOUT_SECONDS enforced nothing and a slow store is indistinguishable from a failing one here — install GNU coreutils to get that distinction back (ga-6kev4). Re-run the push first; if it keeps failing, bd/Dolt needs attention. Last resort: git push --no-verify" >&2
             else
                 echo "push-ownership-guard: BLOCKED — bd show $id failed after $POG_READ_ATTEMPTS attempts (${_pog_t:-0} timed out at ${POG_TIMEOUT_SECONDS}s, ${_pog_f:-0} errored; the bead may be absent from this store, or bd/Dolt may be unreachable), so ownership cannot be verified; re-run the push first — if it keeps failing, bd/Dolt needs attention. Last resort: git push --no-verify" >&2
             fi
