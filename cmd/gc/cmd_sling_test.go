@@ -275,6 +275,25 @@ func (r *fakeRunner) run(dir, command string, env map[string]string) (string, er
 	return "", nil
 }
 
+// isolateCityNudgesStore points openOwnedNudgeBeadStore at store for the rest
+// of the test. A queued nudge opens the city's nudges-class store itself
+// rather than reusing the slung bead's work store (#9520). In a test city with
+// no bead store configured, that open reaches managed-Dolt recovery, which
+// starts a real dolt sql-server the test never stops; the suite's dolt leak
+// guard then fails the package. Call it in any test whose sling or nudge path
+// can queue a nudge.
+func isolateCityNudgesStore(t *testing.T, cityPath string, store beads.Store) {
+	t.Helper()
+	prev := openOwnedNudgeBeadStore
+	openOwnedNudgeBeadStore = func(path string) (beads.NudgesStore, beads.Store) {
+		if path != cityPath {
+			t.Errorf("openOwnedNudgeBeadStore(%q), want %q", path, cityPath)
+		}
+		return beads.NudgesStore{Store: store}, nil
+	}
+	t.Cleanup(func() { openOwnedNudgeBeadStore = prev })
+}
+
 // testOpts constructs a slingOpts for testing with the given agent and bead.
 func testOpts(a config.Agent, beadOrFormula string) slingOpts {
 	return slingOpts{Target: a, BeadOrFormula: beadOrFormula}
@@ -1062,6 +1081,7 @@ func TestDoSlingNudgeFixedAgent(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
@@ -1096,6 +1116,7 @@ func TestDoSlingNudgeNoSession(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir() // isolated path so poke doesn't hit real socket
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	opts := testOpts(a, "BL-1")
 	opts.Nudge = true
 	code := doSling(opts, deps, nil, stdout, stderr)
@@ -1150,6 +1171,7 @@ func TestDoSlingNudgePoolMember(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
@@ -1256,6 +1278,7 @@ func TestDoSlingNudgePoolBeadDerivedSession(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	if _, err := deps.Store.Create(beads.Bead{
 		Title:  "gascity/workflows.ollama-claude-3",
 		Type:   sessionBeadType,
@@ -1339,16 +1362,7 @@ func TestDoSlingNudgePoolUsesCityStoreForSessionBeads(t *testing.T) {
 	prevPoller := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prevPoller })
-	// A queued nudge opens the city's nudges store itself; keep it on the
-	// in-memory city store so the test never opens, or starts, a real Dolt.
-	prevNudgeOpen := openOwnedNudgeBeadStore
-	openOwnedNudgeBeadStore = func(path string) (beads.NudgesStore, beads.Store) {
-		if path != deps.CityPath {
-			t.Fatalf("openOwnedNudgeBeadStore(%q), want %q", path, deps.CityPath)
-		}
-		return beads.NudgesStore{Store: cityStore}, nil
-	}
-	t.Cleanup(func() { openOwnedNudgeBeadStore = prevNudgeOpen })
+	isolateCityNudgesStore(t, deps.CityPath, cityStore)
 
 	doSlingNudge(&a, deps.CityName, deps.CityPath, cfg, sp, deps.Store, "", stdout, stderr)
 	if strings.Contains(stdout.String(), "No running sessions") || strings.Contains(stderr.String(), "poke failed") {
@@ -1401,6 +1415,7 @@ func TestDoSlingNudgePoolMemberBindingQualifiedCityScope(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	if _, err := deps.Store.Create(beads.Bead{
 		Title:  "testpack.worker-1",
 		Type:   sessionBeadType,
@@ -4262,6 +4277,7 @@ func TestDoSlingBatchNudgeOnceAfterAll(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
@@ -6371,6 +6387,7 @@ func TestBatchOnNudgeOnce(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
