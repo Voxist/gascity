@@ -88,6 +88,23 @@ vulnerabilities:
   # entries below were re-measured against it. Every entry is still a kubectl
   # entry.
   #
+  # Expiry horizon moved 2026-11-19: 2026-12-07 -> 2026-12-17, for all three
+  # kubectl entries (CVE-2026-78669, CVE-2026-56851, CVE-2026-78661), because no
+  # stable kubectl release can clear them before 2026-12-07. As of 2026-11-19 the
+  # newest stable releases are still v1.36.6 and v1.37.2 (both 2026-10-28). The
+  # November patch release (target 2026-11-10) never shipped. The next patch
+  # release is scheduled for 2026-12-15 (cherry-pick deadline 2026-12-11), and
+  # v1.38.0 GA for 2026-12-16 (kubernetes/website data/releases/schedule.yaml and
+  # sig-release releases/release-1.38). The only fix in flight is
+  # kubernetes/kubernetes#143802, the release-1.37 cherry-pick to x/net v0.62.0
+  # and x/text v0.43.0, which would clear all three. It is still open and labelled
+  # do-not-merge/cherry-pick-not-approved, and there is no release-1.36
+  # cherry-pick. 2026-12-17 is the day after v1.38.0 GA, so the re-check falls
+  # once either the 12-15 patch release or 1.38.0 is out.
+  # Re-checked 2026-11-28: v1.37.3 has shipped (Go 1.26.11) but is still on x/net
+  # v0.57.0 and x/text v0.40.0, so it carries all three findings; the 2026-12-17
+  # horizon stands.
+  #
   # Every binary this image rebuilds from source now carries patched modules,
   # so none of them is waived for a finding the rebuild clears.
   # contrib/k8s/Dockerfile.base forces golang.org/x/crypto, golang.org/x/net,
@@ -149,17 +166,17 @@ vulnerabilities:
   - id: CVE-2026-78669
     paths:
       - "usr/local/bin/kubectl"
-    expired_at: 2026-12-07
+    expired_at: 2026-12-17
     statement: Reached through golang.org/x/net (kubectl v1.37.3 ships v0.57.0; fixed in 0.60.0). Its Go stdlib half is fixed in 1.26.9, and kubectl v1.37.3 ships Go 1.26.11. Denial of service via excessive HTTP/2 SETTINGS frames; the only HTTP/2 peer kubectl talks to here is the cluster API server. kubectl is an upstream-signed prebuilt this repo installs rather than rebuilds, so the fix has to come from a Kubernetes release; as of 2026-11-28 the newest releases (v1.37.3 on x/net v0.57.0, v1.36.7 on v0.56.0) are both below 0.60.0, so none clears it yet; drop this entry once one ships that does.
   - id: CVE-2026-56851
     paths:
       - "usr/local/bin/kubectl"
-    expired_at: 2026-12-07
+    expired_at: 2026-12-17
     statement: Reached through golang.org/x/text (kubectl v1.37.3 ships v0.40.0; fixed in 0.41.0). GO-2026-6629 is a panic on crafted input in the golang.org/x/text/secure/precis Nickname profile, and that package is not compiled into kubectl. The v1.37.3 binary has no precis symbol name at all (re-checked 2026-11-28 with `strings -a kubectl | grep golang.org/x/text/secure/precis`), so Trivy matches only the module version recorded in the build info. kubectl is an upstream-signed prebuilt this repo installs rather than rebuilds, so the fix has to come from a Kubernetes release; as of 2026-11-28 the newest releases (v1.37.3 on x/text v0.40.0, v1.36.7 on v0.39.0) are both below 0.41.0, so none clears it yet; drop this entry once one ships that does.
   - id: CVE-2026-78661
     paths:
       - "usr/local/bin/kubectl"
-    expired_at: 2026-12-07
+    expired_at: 2026-12-17
     statement: Reached through golang.org/x/net (kubectl v1.37.3 ships v0.57.0; fixed in 0.62.0). GO-2026-6860 is quadratic text-node coalescing in the golang.org/x/net/html parser (Parse/ParseFragment -> parser.addText/fosterParent), and the parser is not compiled into kubectl. kubectl links only the x/net/html tokenizer (for k8s.io/apimachinery's rewriteHTML), and the binary's function table (pclntab) has no html.Parse* or parser function, so Trivy matches only the module version recorded in the build info. kubectl is an upstream-signed prebuilt this repo installs rather than rebuilds, so the fix has to come from a Kubernetes release; as of 2026-11-28 the newest releases (v1.37.3 on x/net v0.57.0, v1.36.7 on v0.56.0) are both below 0.62.0, so none clears it yet; drop this entry once one ships that does.
   # gc-mcp-mail Python packages, added 2026-10-26. The repo owner decided to hold
   # filelock below 4 and GitPython on 3.1.x after the review of #8307

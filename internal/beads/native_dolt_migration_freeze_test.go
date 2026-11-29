@@ -37,7 +37,7 @@ func TestDirectNativeOpenWindowWithholdsAmbientLibraryGates(t *testing.T) {
 		t.Setenv(key, "1")
 	}
 
-	restore, err := withNativeDoltOpenEnvAndCredentialCommand(map[string]string{}, "")
+	restore, err := withNativeDoltOpenEnvAndCredentialCommand(context.Background(), map[string]string{}, "")
 	if err != nil {
 		t.Fatalf("open window: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestDirectNativeOpenWindowWithholdsAmbientLibraryGates(t *testing.T) {
 		}
 	}
 
-	restore, err = withNativeDoltOpenEnvAndCredentialCommand(map[string]string{BDAllowRemoteMigrateEnvKey: "1"}, "")
+	restore, err = withNativeDoltOpenEnvAndCredentialCommand(context.Background(), map[string]string{BDAllowRemoteMigrateEnvKey: "1"}, "")
 	if err != nil {
 		t.Fatalf("open window with opt-in: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestDirectNativeOpenWindowUnsetsTheProxyRoot(t *testing.T) {
 	clearAmbientMigrationFreezeEnv(t)
 	const key = "BEADS_DOLT_SERVER_PROXY_ROOT"
 	t.Setenv(key, "/ambient/proxy/root")
-	restore, err := withNativeDoltOpenEnvAndCredentialCommand(map[string]string{key: "/caller/proxy/root"}, "")
+	restore, err := withNativeDoltOpenEnvAndCredentialCommand(context.Background(), map[string]string{key: "/caller/proxy/root"}, "")
 	if err != nil {
 		t.Fatalf("open window: %v", err)
 	}

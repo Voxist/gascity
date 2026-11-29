@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,8 +16,10 @@ import (
 
 	gcapi "github.com/gastownhall/gascity/internal/api"
 	"github.com/gastownhall/gascity/internal/beads/contract"
+	"github.com/gastownhall/gascity/internal/beads/proxyendpoint"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/fsys"
+	"github.com/gastownhall/gascity/test/dolttest"
 )
 
 // projectIdentityRecordingRecorder captures emitted events for assertions.
@@ -47,6 +51,402 @@ func TestEnsureProjectIDCmdRequiresCityFlag(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `required flag(s) "city" not set`) {
 		t.Fatalf("ensure-project-id error = %v, want required --city", err)
+	}
+}
+
+// An explicitly empty --port is a managed caller's bug, not a request to
+// resolve the endpoint from the provider-owned binding; it must fail loudly.
+func TestEnsureProjectIDCmdEmptyPortFailsLoud(t *testing.T) {
+	scope := t.TempDir()
+	metadataPath := writeProjectIDMetadataFile(t, scope, "")
+	var stdout, stderr bytes.Buffer
+	cmd := newEnsureProjectIDCmd(&stdout, &stderr)
+	cmd.SetArgs([]string{
+		"--city", scope,
+		"--metadata", metadataPath,
+		"--port", "",
+		"--database", "hq",
+	})
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+
+	if err := cmd.Execute(); err == nil {
+		t.Fatalf("ensure-project-id with empty --port succeeded; stdout=%q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "missing port") {
+		t.Fatalf("ensure-project-id stderr = %q, want missing port", stderr.String())
+	}
+}
+
+func TestResolveProviderOwnedProjectIdentityTarget(t *testing.T) {
+	clearProxyEnvironment := func(t *testing.T) {
+		t.Helper()
+		for _, name := range []string{
+			proxyendpoint.RootPathEnv,
+			proxyendpoint.DoltDataDirEnv,
+			proxyendpoint.SharedServerModeEnv,
+			proxyendpoint.SharedServerDirEnv,
+		} {
+			t.Setenv(name, "")
+		}
+	}
+	writeMetadata := func(t *testing.T, scope string, extra map[string]any) string {
+		t.Helper()
+		metadataPath := writeProjectIDMetadataFile(t, scope, "")
+		data, err := os.ReadFile(metadataPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var metadata map[string]any
+		if err := json.Unmarshal(data, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		for key, value := range extra {
+			metadata[key] = value
+		}
+		data, err = json.Marshal(metadata)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(metadataPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return metadataPath
+	}
+	writeConfig := func(t *testing.T, scope, config string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(scope, ".beads", "config.yaml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSidecar := func(t *testing.T, scope, rootPath string) {
+		t.Helper()
+		data, err := json.Marshal(proxyendpoint.Sidecar{RootPath: rootPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(proxyendpoint.SidecarPath(filepath.Join(scope, ".beads")), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeProxyRecord := func(t *testing.T, root string, pid, port int) proxyendpoint.Record {
+		t.Helper()
+		rootID, err := proxyendpoint.RootID(root)
+		if err != nil {
+			t.Fatalf("identify proxy root: %v", err)
+		}
+		return proxyendpoint.Record{
+			PID:         pid,
+			Port:        port,
+			UpstreamID:  "step30-test-upstream",
+			Schema:      proxyendpoint.SchemaV2,
+			Kind:        proxyendpoint.RecordKind,
+			Birth:       proxyendpoint.BirthToken("test-boot", fmt.Sprint(pid)),
+			RootID:      rootID,
+			ControlPort: port + 1,
+		}
+	}
+	writeProxyRecord := func(t *testing.T, root string, record proxyendpoint.Record) {
+		t.Helper()
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(proxyendpoint.PIDPath(root), data, 0o600); err != nil {
+			t.Fatalf("write proxy endpoint record: %v", err)
+		}
+	}
+	processTable := func(record proxyendpoint.Record, alive bool, argv []string, birth string) proxyendpoint.ProcessTable {
+		return proxyendpoint.ProcessTable{
+			Alive: func(pid int) bool { return alive && pid == record.PID },
+			Argv:  func(int) ([]string, error) { return argv, nil },
+			Birth: func(int) (string, error) { return birth, nil },
+		}
+	}
+	proxyArgv := func(root string) []string {
+		return []string{"bd", proxyendpoint.ChildVerb, proxyendpoint.RootFlag, root, proxyendpoint.IdleTimeoutFlag, "0"}
+	}
+	proxiedScope := func(t *testing.T, rootPath string) (string, string) {
+		t.Helper()
+		scope := t.TempDir()
+		metadataPath := writeMetadata(t, scope, map[string]any{"dolt_mode": "proxied-server"})
+		writeConfig(t, scope, "issue_prefix: gc\n")
+		writeSidecar(t, scope, rootPath)
+		return scope, metadataPath
+	}
+
+	t.Run("direct local reads bd server port", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope := t.TempDir()
+		metadataPath := writeMetadata(t, scope, nil)
+		writeConfig(t, scope, "issue_prefix: gc\n")
+		listener := listenOnRandomPort(t)
+		t.Cleanup(func() {
+			if err := listener.Close(); err != nil {
+				t.Errorf("close bd server fixture listener: %v", err)
+			}
+		})
+		port := fmt.Sprintf("%d", listener.Addr().(*net.TCPAddr).Port)
+		beadsDir := filepath.Join(scope, ".beads")
+		if err := os.WriteFile(filepath.Join(beadsDir, "dolt-server.pid"), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(beadsDir, "dolt-server.port"), []byte(port+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(metadataPath, scope, "hq", "provider-user", proxyendpoint.ProcessTable{})
+		if err != nil {
+			t.Fatalf("resolve provider-owned target: %v", err)
+		}
+		if target.Host != "127.0.0.1" || target.Port != port || target.Database != "hq" || target.User != "provider-user" {
+			t.Fatalf("target = %+v, want local bd endpoint 127.0.0.1:%s/hq as provider-user", target, port)
+		}
+	})
+
+	t.Run("direct external socket reads bd binding", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope := t.TempDir()
+		metadataPath := writeMetadata(t, scope, map[string]any{
+			"dolt_server_socket": "/run/dolt/provider.sock",
+		})
+		writeConfig(t, scope, "issue_prefix: gc\n")
+		target, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(metadataPath, scope, "hosted", "", proxyendpoint.ProcessTable{})
+		if err != nil {
+			t.Fatalf("resolve provider-owned target: %v", err)
+		}
+		if target.Socket != "/run/dolt/provider.sock" || target.Database != "hosted" {
+			t.Fatalf("target = %+v, want socket endpoint and hosted database", target)
+		}
+	})
+
+	t.Run("proxied local reads live proxy port", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope, metadataPath := proxiedScope(t, "relocated/proxy-root")
+		beadsDir := filepath.Join(scope, ".beads")
+		root := filepath.Join(beadsDir, "relocated", "proxy-root")
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		record := makeProxyRecord(t, root, 4242, 45123)
+		writeProxyRecord(t, root, record)
+		target, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(
+			metadataPath, scope, "hq", "", processTable(record, true, proxyArgv(root), record.Birth),
+		)
+		if err != nil {
+			t.Fatalf("resolve provider-owned target: %v", err)
+		}
+		if target.Host != proxyendpoint.Host || target.Port != "45123" || target.Database != "hq" {
+			t.Fatalf("target = %+v, want canonical endpoint %s:45123/hq", target, proxyendpoint.Host)
+		}
+	})
+
+	t.Run("proxied local identity session dials the data port through BDPROXY1", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope, metadataPath := proxiedScope(t, "proxy-root")
+		root := filepath.Join(scope, ".beads", "proxy-root")
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// The shape bd writes when its proxy starts: 64 hex characters.
+		secret := strings.Repeat("6a1f0c3e", 8)
+		if err := os.WriteFile(filepath.Join(root, "proxy.secret"), []byte(secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		listener := listenOnRandomPort(t)
+		t.Cleanup(func() { _ = listener.Close() })
+		port := listener.Addr().(*net.TCPAddr).Port
+		record := makeProxyRecord(t, root, 4247, port)
+		writeProxyRecord(t, root, record)
+		target, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(
+			metadataPath, scope, "hq", "", processTable(record, true, proxyArgv(root), record.Birth),
+		)
+		if err != nil {
+			t.Fatalf("resolve provider-owned target: %v", err)
+		}
+		if !strings.EqualFold(target.DoltMode, "proxied-server") {
+			t.Fatalf("target.DoltMode = %q, want proxied-server so the identity session dials through the proxy root", target.DoltMode)
+		}
+		// A bd proxy reads the client's hello before any MySQL byte. The
+		// fixture reads the hello's prefix and hangs up, as bd does on a hello
+		// it cannot verify; a plain MySQL client sends nothing and waits for a
+		// greeting instead.
+		const helloPrefix = "BDPROXY1 "
+		firstBytes := make(chan string, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				firstBytes <- ""
+				return
+			}
+			defer conn.Close() //nolint:errcheck
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			buf := make([]byte, len(helloPrefix))
+			n, _ := io.ReadFull(conn, buf)
+			firstBytes <- string(buf[:n])
+		}()
+		if _, err := ensureManagedDoltProjectIDAtTarget(metadataPath, target, scope, events.Discard); err == nil {
+			t.Fatal("ensureManagedDoltProjectIDAtTarget succeeded against a proxy that refused the hello")
+		}
+		select {
+		case got := <-firstBytes:
+			if got != helloPrefix {
+				t.Fatalf("proxy data port first bytes = %q, want the BDPROXY1 hello %q", got, helloPrefix)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the identity session never dialed the proxy data port")
+		}
+	})
+
+	t.Run("proxied external identity session dials the upstream without the proxy hello", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope, metadataPath := proxiedScope(t, "proxy-root")
+		// An externally bound proxied scope: bd's provider sidecar carries the
+		// external upstream, a plain MySQL server with its own credentials.
+		sidecarPath := proxyendpoint.SidecarPath(filepath.Join(scope, ".beads"))
+		raw, err := os.ReadFile(sidecarPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sidecar map[string]any
+		if err := json.Unmarshal(raw, &sidecar); err != nil {
+			t.Fatal(err)
+		}
+		sidecar["external"] = map[string]any{"host": "db.example.internal", "port": 3307, "user": "ext-user"}
+		data, err := json.Marshal(sidecar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sidecarPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(metadataPath, scope, "hq", "", proxyendpoint.ProcessTable{})
+		if err != nil {
+			t.Fatalf("resolve provider-owned target: %v", err)
+		}
+		if !target.External || target.Host != "db.example.internal" || target.Port != "3307" {
+			t.Fatalf("target = %+v, want the external upstream db.example.internal:3307", target)
+		}
+		if !strings.EqualFold(target.DoltMode, "proxied-server") {
+			t.Fatalf("target.DoltMode = %q, want proxied-server (the case the proxy dial must not catch)", target.DoltMode)
+		}
+		if identitySessionDialsThroughProxy(target) {
+			t.Fatal("an externally bound proxied scope would be sent the BDPROXY1 hello; its upstream is plain MySQL")
+		}
+	})
+
+	t.Run("identity session proxy dial covers only a local proxied TCP binding", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			target contract.DoltConnectionTarget
+			want   bool
+		}{
+			{"local proxied", contract.DoltConnectionTarget{DoltMode: "proxied-server", Host: "127.0.0.1", Port: "45123"}, true},
+			{"external proxied", contract.DoltConnectionTarget{DoltMode: "proxied-server", Host: "db.example.internal", Port: "3307", External: true}, false},
+			{"proxied socket", contract.DoltConnectionTarget{DoltMode: "proxied-server", Socket: "/run/dolt/x.sock"}, false},
+			{"direct", contract.DoltConnectionTarget{Host: "127.0.0.1", Port: "3306"}, false},
+		} {
+			if got := identitySessionDialsThroughProxy(tc.target); got != tc.want {
+				t.Errorf("%s: identitySessionDialsThroughProxy = %t, want %t", tc.name, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("proxied local follows ProviderRoot environment precedence", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope, metadataPath := proxiedScope(t, "persisted/proxy-root")
+		beadsDir := filepath.Join(scope, ".beads")
+		persistedRoot := filepath.Join(beadsDir, "persisted", "proxy-root")
+		envRoot := filepath.Join(t.TempDir(), "operator-proxy-root")
+		for _, root := range []string{persistedRoot, envRoot} {
+			if err := os.MkdirAll(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		persistedRecord := makeProxyRecord(t, persistedRoot, 4243, 45124)
+		writeProxyRecord(t, persistedRoot, persistedRecord)
+		envRecord := makeProxyRecord(t, envRoot, 4244, 45125)
+		writeProxyRecord(t, envRoot, envRecord)
+		t.Setenv(proxyendpoint.RootPathEnv, envRoot)
+		target, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(
+			metadataPath, scope, "hq", "", processTable(envRecord, true, proxyArgv(envRoot), envRecord.Birth),
+		)
+		if err != nil {
+			t.Fatalf("resolve provider-owned target: %v", err)
+		}
+		if target.Host != proxyendpoint.Host || target.Port != "45125" {
+			t.Fatalf("target = %+v, want environment-selected endpoint %s:45125", target, proxyendpoint.Host)
+		}
+	})
+
+	t.Run("proxied local refuses a copied wrong-root record", func(t *testing.T) {
+		clearProxyEnvironment(t)
+		scope, metadataPath := proxiedScope(t, "proxy-root")
+		root := filepath.Join(scope, ".beads", "proxy-root")
+		foreignRoot := filepath.Join(t.TempDir(), "original-proxy-root")
+		for _, path := range []string{root, foreignRoot} {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record := makeProxyRecord(t, foreignRoot, 4245, 45126)
+		writeProxyRecord(t, root, record)
+		aliveCalled := false
+		table := proxyendpoint.ProcessTable{
+			Alive: func(int) bool { aliveCalled = true; return true },
+			Argv:  func(int) ([]string, error) { return proxyArgv(root), nil },
+			Birth: func(int) (string, error) { return record.Birth, nil },
+		}
+		if _, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(metadataPath, scope, "hq", "", table); err == nil || !strings.Contains(err.Error(), "not_ours") {
+			t.Fatalf("resolve copied proxy record error = %v, want canonical not_ours refusal", err)
+		}
+		if aliveCalled {
+			t.Fatal("process liveness was checked for a copied wrong-root record")
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		alive    bool
+		argv     func(root string) []string
+		birth    func(record proxyendpoint.Record) string
+		wantText string
+	}{
+		{
+			name:     "dead generation",
+			alive:    false,
+			argv:     proxyArgv,
+			birth:    func(record proxyendpoint.Record) string { return record.Birth },
+			wantText: "dead",
+		},
+		{
+			name:     "foreign process",
+			alive:    true,
+			argv:     func(string) []string { return []string{"unrelated-process"} },
+			birth:    func(record proxyendpoint.Record) string { return record.Birth },
+			wantText: "foreign_process",
+		},
+		{
+			name:     "restarted generation",
+			alive:    true,
+			argv:     proxyArgv,
+			birth:    func(proxyendpoint.Record) string { return "different-generation" },
+			wantText: "birth_mismatch",
+		},
+	} {
+		t.Run("proxied local refuses "+tc.name, func(t *testing.T) {
+			clearProxyEnvironment(t)
+			scope, metadataPath := proxiedScope(t, "proxy-root")
+			root := filepath.Join(scope, ".beads", "proxy-root")
+			if err := os.MkdirAll(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			record := makeProxyRecord(t, root, 4246, 45127)
+			writeProxyRecord(t, root, record)
+			table := processTable(record, tc.alive, tc.argv(root), tc.birth(record))
+			if _, err := resolveProviderOwnedProjectIdentityTargetWithProcessTable(metadataPath, scope, "hq", "", table); err == nil || !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("resolve non-live proxy error = %v, want canonical %s refusal", err, tc.wantText)
+			}
+		})
 	}
 }
 
@@ -153,33 +553,31 @@ func startRealDoltServer(t *testing.T, repoDir, password string, setupQueries ..
 		run("sql", "-q", "CREATE USER 'root'@'%' IDENTIFIED BY '"+password+"'; GRANT ALL ON *.* TO 'root'@'%';")
 	}
 
-	port := reserveRandomTCPPort(t)
-	cmd := exec.Command(doltPath, "sql-server", "--host", "127.0.0.1", "--port", fmt.Sprintf("%d", port), "--allow-cleartext-passwords", "--loglevel=warning")
-	cmd.Dir = repoDir
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start dolt sql-server: %v", err)
+	srv := dolttest.StartSQLServer(t, dolttest.SQLServerSpec{
+		Dolt: doltPath,
+		Args: func(port int) []string {
+			return []string{"sql-server", "--host", "127.0.0.1", "--port", fmt.Sprintf("%d", port), "--allow-cleartext-passwords", "--loglevel=warning"}
+		},
+		Dir: repoDir,
+	})
+	port := srv.Port
+	cleanup := func() {
+		_ = srv.Process.Kill()
+		<-srv.Exited
 	}
 
 	t.Setenv("GC_DOLT_PASSWORD", password)
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := managedDoltQueryProbeDirect("127.0.0.1", fmt.Sprintf("%d", port), "root"); err == nil {
-			cleanup := func() {
-				if cmd.Process != nil {
-					_ = cmd.Process.Kill()
-				}
-				_, _ = cmd.Process.Wait()
-			}
-			return repoDir, port, cmd.Process.Pid, cleanup
+			return repoDir, port, srv.PID, cleanup
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
-	t.Fatalf("dolt sql-server on %d did not become query-ready", port)
+	cleanup()
+	serverLog, _ := os.ReadFile(srv.LogPath)
+	t.Fatalf("dolt sql-server on %d did not become query-ready:\n%s", port, serverLog)
 	return "", 0, 0, func() {}
 }
 
@@ -199,7 +597,7 @@ func TestManagedDoltHealthCheckWithPasswordUsesDirectHelpersAgainstRealServer(t 
 	_, port, _, cleanup := startPasswordedDoltServer(t, "")
 	defer cleanup()
 
-	report, err := managedDoltHealthCheck("0.0.0.0", fmt.Sprintf("%d", port), "root", true)
+	report, err := managedDoltHealthCheck("0.0.0.0", fmt.Sprintf("%d", port), "root")
 	if err != nil {
 		t.Fatalf("managedDoltHealthCheck() error = %v", err)
 	}

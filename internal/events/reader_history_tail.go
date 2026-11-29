@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/gastownhall/gascity/internal/platform/livefile"
 )
 
 // historyTailChunkBytes is the read unit of the backward active-log scan and
@@ -174,7 +176,7 @@ type activeLog struct {
 }
 
 func openActiveLog(path string) (activeLog, error) {
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return activeLog{}, nil

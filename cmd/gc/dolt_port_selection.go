@@ -143,9 +143,10 @@ func repairedManagedDoltRuntimeState(_ string, layout managedDoltRuntimeLayout, 
 	// arbitrary-first pick failed the ownership test whenever a stranger sorted
 	// ahead of the real server — and this repair path then bailed, which is
 	// exactly the "silently fall back to a stale port" symptom being fixed.
+	// A holder whose ownership cannot be decided is not adopted.
 	holderPID := 0
 	for _, pid := range portHolderPIDs(port) {
-		if managedDoltProcessOwnedWithStateDir(pid, layout, stateDir) {
+		if owned, err := managedDoltProcessOwnedWithStateDir(pid, layout, stateDir); err == nil && owned {
 			holderPID = pid
 			break
 		}
@@ -173,6 +174,10 @@ func repairedManagedDoltRuntimeState(_ string, layout managedDoltRuntimeLayout, 
 	}
 	repaired := state
 	repaired.Running = true
+	if holderPID != state.PID {
+		// The recorded infra scope is the old PID's, not the holder's.
+		repaired.InfraScope = ""
+	}
 	repaired.PID = holderPID
 	repaired.DataDir = layout.DataDir
 	if strings.TrimSpace(repaired.StartedAt) == "" {

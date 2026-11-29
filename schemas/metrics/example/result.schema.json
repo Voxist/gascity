@@ -227,11 +227,13 @@
               "storage-remote-stage-unmark",
               "storage-snapshot",
               "storage-snapshot-restore",
-              "beads-state",
-              "config-lint",
+              "storage-split",
+              "analyze-work-record",
               "provider-quota",
               "provider-rotate-key",
-              "provider-credentials"
+              "provider-credentials",
+              "beads-state",
+              "config-lint"
             ]
           },
           "event_id": {

@@ -25,20 +25,20 @@ import (
 // real dispatchOrders path, because an argument that the tick cannot
 // serialize is not the same as a demonstration that dispatch still fires.
 
-// wedgedStore is a store whose every read blocks until the test releases it.
+// wedgedSweepStore is a store whose every read blocks until the test releases it.
 // It stands in for the 2026-09-06 store: reachable, accepted the query, and
 // never answered. If the vc-ny00 sweep filter fails to skip it, any sweep
 // that touches it blocks the whole tick — which is precisely the failure
 // under test, and shows up here as dispatchOrders never returning.
-type wedgedStore struct {
+type wedgedSweepStore struct {
 	beads.Store
 	prefix  string
 	release chan struct{}
 	touched chan struct{}
 }
 
-func newWedgedStore(prefix string) *wedgedStore {
-	return &wedgedStore{
+func newWedgedSweepStore(prefix string) *wedgedSweepStore {
+	return &wedgedSweepStore{
 		Store:   beads.NewMemStore(),
 		prefix:  prefix,
 		release: make(chan struct{}),
@@ -46,9 +46,9 @@ func newWedgedStore(prefix string) *wedgedStore {
 	}
 }
 
-func (s *wedgedStore) IDPrefix() string { return s.prefix }
+func (s *wedgedSweepStore) IDPrefix() string { return s.prefix }
 
-func (s *wedgedStore) List(q beads.ListQuery) ([]beads.Bead, error) {
+func (s *wedgedSweepStore) List(q beads.ListQuery) ([]beads.Bead, error) {
 	select {
 	case s.touched <- struct{}{}:
 	default:
@@ -57,7 +57,7 @@ func (s *wedgedStore) List(q beads.ListQuery) ([]beads.Bead, error) {
 	return s.Store.List(q)
 }
 
-func (s *wedgedStore) wasTouched() bool {
+func (s *wedgedSweepStore) wasTouched() bool {
 	select {
 	case <-s.touched:
 		return true
@@ -70,7 +70,7 @@ func TestDegradedStoreDoesNotStallOrderDispatch(t *testing.T) {
 	cityPath := writeBreakerTestCity(t, "")
 	rigPath := t.TempDir()
 
-	wedged := newWedgedStore("vcnywedge")
+	wedged := newWedgedSweepStore("vcnywedge")
 	defer close(wedged.release) // unblock anything still parked at teardown
 
 	// Earlier reads of this scope were killed at their deadline, so its

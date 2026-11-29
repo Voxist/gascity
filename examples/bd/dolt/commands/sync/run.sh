@@ -59,6 +59,10 @@
 #   GC_DOLT_REMOTE_<DB>                   (optional) — select which remote to
 #                     push to when a database has several, or to permit
 #                     pushing to a non-file:// remote (see Remote resolution).
+#                     On a proxied city DOLT_FETCH and DOLT_PUSH run inside
+#                     bd's db-proxy-child sql-server, so remote credentials
+#                     (ssh, git, aws) come from the environment of the process
+#                     that started that child, not from the gc dolt sync caller.
 #   GC_DOLT_SYNC_PUSH_TIMEOUT_SECS
 #     (default: 1800) — wall-clock bound for SQL-mode remote push. Increase for
 #                     slow links or large first pushes (a multi-GB first push to
@@ -702,6 +706,13 @@ report_remote_skip() {
   echo "  $1: skipped ($last_skip_reason)"
 }
 
+# Record a remote-policy skip for the shared order outcome.
+record_remote_skip() {
+  skip_count=$((skip_count + 1))
+  skipped_summary="$skipped_summary$name ($last_skip_reason); "
+  skipped_scopes="${skipped_scopes:+$skipped_scopes,}$(printf '{"scope":"%s","reason":"%s"}' "$name" "$last_skip_reason")"
+}
+
 # write_order_outcome declares the databases skipped for lack of a usable
 # remote to the order runner (GC_ORDER_OUTCOME_FILE): skipped when every
 # counted database was skipped, partial when others synced. Database names
@@ -1157,15 +1168,6 @@ record_failure() {
   failed_summary="$failed_summary$1 ($2); "
 }
 
-# record_skip <name> <reason> — count one database skipped for lack of a usable
-# remote (report_remote_skip's last_skip_reason) toward the order outcome
-# declaration (write_order_outcome) and the all-skipped summary.
-record_skip() {
-  skip_count=$((skip_count + 1))
-  skipped_summary="$skipped_summary$1 ($2); "
-  skipped_scopes="${skipped_scopes:+$skipped_scopes,}$(printf '{"scope":"%s","reason":"%s"}' "$1" "$2")"
-}
-
 # replay_prefixed <label> <file> — copy a captured stderr file to stderr, each
 # line prefixed with the label. `|| [ -n "$line" ]` keeps a final line that
 # lacks a trailing newline.
@@ -1211,6 +1213,17 @@ sync_proxied_scopes() {
     ps_label="city"
     [ -n "$SCOPE_RIG" ] && ps_label="rig:$SCOPE_RIG"
 
+    # A scope whose metadata already names a .no-sync database is skipped
+    # without a bd call, so an idle proxy and its Dolt child stay asleep.
+    if [ -n "$ps_path" ]; then
+      pre_db=$(proxied_metadata_field "$ps_path/.beads/metadata.json" dolt_database)
+      if [ -n "$pre_db" ] && valid_database_name "$pre_db" && [ -f "$ps_path/.beads/dolt/$pre_db/.no-sync" ]; then
+        [ -n "$db_filter" ] && [ "$pre_db" != "$db_filter" ] && continue
+        echo "  $pre_db: skipped (.no-sync)"
+        continue
+      fi
+    fi
+
     ps_err=$(mktemp) || {
       echo "  $ps_label: ERROR: cannot create temp file for scope diagnostics" >&2
       total_count=$((total_count + 1))
@@ -1233,7 +1246,7 @@ sync_proxied_scopes() {
       continue
     fi
     rm -f "$ps_err"
-    name=$(printf '%s\n' "$ps_db_csv" | tr -d '\r' | awk 'NF { last = $0 } END { print last }')
+    name=$(printf '%s\n' "$ps_db_csv" | tr -d '\r' | awk 'NF { last = $0 } END { gsub(/^"|"$/, "", last); print last }')
     if ! valid_database_name "$name"; then
       echo "  $ps_label: ERROR: bd reported an unusable database name: $name" >&2
       total_count=$((total_count + 1))
@@ -1241,7 +1254,7 @@ sync_proxied_scopes() {
       continue
     fi
     [ -n "$db_filter" ] && [ "$name" != "$db_filter" ] && continue
-    case "$ps_visited" in *" $name "*) continue ;; esac
+    case "$ps_visited" in *" $name "*) echo "  $ps_label: $name already synced via an earlier scope"; continue ;; esac
     ps_visited="$ps_visited$name "
     if [ -n "$ps_path" ] && [ -f "$ps_path/.beads/dolt/$name/.no-sync" ]; then
       echo "  $name: skipped (.no-sync)"
@@ -1251,10 +1264,12 @@ sync_proxied_scopes() {
     total_count=$((total_count + 1))
     last_fail_reason=""
     last_skip_reason=""
-    if sync_database_sql "$name"; then
-      [ -z "$last_skip_reason" ] || record_skip "$name" "$last_skip_reason"
-    else
+    call_rc=0
+    sync_database_sql "$name" || call_rc=$?
+    if [ "$call_rc" -ne 0 ]; then
       record_failure "$name" "${last_fail_reason:-unknown error}"
+    elif [ -n "$last_skip_reason" ]; then
+      record_remote_skip
     fi
   done <<PROXIED_SCOPES
 $ps_specs
@@ -1376,7 +1391,7 @@ elif [ -d "$data_dir" ]; then
     if [ "$call_rc" -ne 0 ]; then
       record_failure "$name" "${last_fail_reason:-unknown error}"
     elif [ -n "$last_skip_reason" ]; then
-      record_skip "$name" "$last_skip_reason"
+      record_remote_skip
     fi
   done
 fi

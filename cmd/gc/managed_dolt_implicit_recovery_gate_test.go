@@ -390,8 +390,9 @@ func TestLifecycleIntentCallSiteSetIsPinned(t *testing.T) {
 		"dolt_start_managed.go:startManagedDoltProcess":                        true,
 		// gc stop is lifecycle work: with no controller serving the city it
 		// revives the store to list interrupted starts (upstream's intent),
-		// and shutdownBeadsProviderForStop takes it back down.
-		"cmd_stop.go:cmdStopBodyWithoutSuccessExtendingCap": true,
+		// and shutdownBeadsProviderForStop takes it back down. Reached only
+		// from cmdStop, that is `gc stop` and `gc restart`.
+		"cmd_stop.go:stopCityWithoutControllerForStop": true,
 		// The storage maintenance window (upstream S5-B) starts the provider
 		// it needs for an explicit operator verb (gc storage migrate,
 		// snapshot, restore, repair-sequence, rig import), under the

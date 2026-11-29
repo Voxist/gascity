@@ -14,6 +14,9 @@ import (
 // runtime.NewFake backends. hybridConformanceRemote sends every other session
 // to the remote backend, so both routes and the merged listing are exercised.
 // The registry's real tmux+k8s backends in cmd/gc.newHybridProvider are not.
+// Upstream runs this contract with every session on the local route; the fork
+// keeps both routes, and the providerledger proof scope for
+// runtime.composition.hybrid says so.
 func TestHybridConformance(t *testing.T) {
 	var counter int64
 

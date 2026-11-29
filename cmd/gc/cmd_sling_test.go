@@ -275,6 +275,25 @@ func (r *fakeRunner) run(dir, command string, env map[string]string) (string, er
 	return "", nil
 }
 
+// isolateCityNudgesStore points openOwnedNudgeBeadStore at store for the rest
+// of the test. A queued nudge opens the city's nudges-class store itself
+// rather than reusing the slung bead's work store (#9520). In a test city with
+// no bead store configured, that open reaches managed-Dolt recovery, which
+// starts a real dolt sql-server the test never stops; the suite's dolt leak
+// guard then fails the package. Call it in any test whose sling or nudge path
+// can queue a nudge.
+func isolateCityNudgesStore(t *testing.T, cityPath string, store beads.Store) {
+	t.Helper()
+	prev := openOwnedNudgeBeadStore
+	openOwnedNudgeBeadStore = func(path string) (beads.NudgesStore, beads.Store) {
+		if path != cityPath {
+			t.Errorf("openOwnedNudgeBeadStore(%q), want %q", path, cityPath)
+		}
+		return beads.NudgesStore{Store: store}, nil
+	}
+	t.Cleanup(func() { openOwnedNudgeBeadStore = prev })
+}
+
 // testOpts constructs a slingOpts for testing with the given agent and bead.
 func testOpts(a config.Agent, beadOrFormula string) slingOpts {
 	return slingOpts{Target: a, BeadOrFormula: beadOrFormula}
@@ -595,7 +614,7 @@ func TestShellSlingRunnerOverridesInheritedBDEnv(t *testing.T) {
 	t.Setenv("BEADS_DOLT_SERVER_HOST", "stale-host")
 	t.Setenv("BEADS_DOLT_SERVER_PORT", "9999")
 
-	out, err := shellSlingRunner("", `printf '%s|%s|%s|%s' "$GC_DOLT_HOST" "$GC_DOLT_PORT" "$BEADS_DOLT_SERVER_HOST" "$BEADS_DOLT_SERVER_PORT"`, map[string]string{
+	out, err := shellSlingRunner("", slingRunnerPrintStoreEnvCommand, map[string]string{
 		"GC_DOLT_HOST":           "rig-db.example.com",
 		"GC_DOLT_PORT":           "3307",
 		"BEADS_DOLT_SERVER_HOST": "rig-db.example.com",
@@ -613,7 +632,7 @@ func TestShellSlingRunnerStripsInheritedSecrets(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "ghs_should_not_leak")
 	t.Setenv("OPENAI_API_KEY", "sk-should-not-leak")
 
-	out, err := shellSlingRunner("", `printf '%s|%s' "${GITHUB_TOKEN:-unset}" "${OPENAI_API_KEY:-unset}"`, nil)
+	out, err := shellSlingRunner("", slingRunnerPrintSecretsCommand, nil)
 	if err != nil {
 		t.Fatalf("shellSlingRunner: %v", err)
 	}
@@ -1062,6 +1081,7 @@ func TestDoSlingNudgeFixedAgent(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
@@ -1096,6 +1116,7 @@ func TestDoSlingNudgeNoSession(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir() // isolated path so poke doesn't hit real socket
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	opts := testOpts(a, "BL-1")
 	opts.Nudge = true
 	code := doSling(opts, deps, nil, stdout, stderr)
@@ -1150,6 +1171,7 @@ func TestDoSlingNudgePoolMember(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
@@ -1256,6 +1278,7 @@ func TestDoSlingNudgePoolBeadDerivedSession(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	if _, err := deps.Store.Create(beads.Bead{
 		Title:  "gascity/workflows.ollama-claude-3",
 		Type:   sessionBeadType,
@@ -1339,6 +1362,7 @@ func TestDoSlingNudgePoolUsesCityStoreForSessionBeads(t *testing.T) {
 	prevPoller := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prevPoller })
+	isolateCityNudgesStore(t, deps.CityPath, cityStore)
 
 	doSlingNudge(&a, deps.CityName, deps.CityPath, cfg, sp, deps.Store, "", stdout, stderr)
 	if strings.Contains(stdout.String(), "No running sessions") || strings.Contains(stderr.String(), "poke failed") {
@@ -1391,6 +1415,7 @@ func TestDoSlingNudgePoolMemberBindingQualifiedCityScope(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	if _, err := deps.Store.Create(beads.Bead{
 		Title:  "testpack.worker-1",
 		Type:   sessionBeadType,
@@ -4252,6 +4277,7 @@ func TestDoSlingBatchNudgeOnceAfterAll(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
@@ -6361,6 +6387,7 @@ func TestBatchOnNudgeOnce(t *testing.T) {
 
 	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
 	deps.CityPath = t.TempDir()
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
@@ -7638,6 +7665,45 @@ func TestDoSlingKeepsWorkflowParentIdempotent(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "skipping (idempotent)") {
 		t.Fatalf("stdout = %q, want idempotent skip", stdout.String())
+	}
+}
+
+// TestSlingReroutesAssignedSingleSessionBead covers a bead assigned to a
+// single-session agent while gc.routed_to still names another target (here a
+// pool it was handed off from). Slinging it to the assignee must write
+// gc.routed_to = target rather than skip as idempotent, or the agent's routed
+// work query never finds the bead.
+func TestSlingReroutesAssignedSingleSessionBead(t *testing.T) {
+	runner := newFakeRunner()
+	sp := runtime.NewFake()
+	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
+	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
+
+	deps, stdout, stderr := testDeps(cfg, sp, runner.run)
+	deps = slingDepsWithStore(deps, beads.NewMemStoreFrom(0, []beads.Bead{
+		{ID: "WF-1", Title: "workflow", Type: "workflow", Status: "in_progress", Metadata: map[string]string{"gc.kind": "workflow"}},
+		{
+			ID:       "BL-42",
+			Title:    "handed-off work",
+			Type:     "task",
+			Status:   "open",
+			ParentID: "WF-1",
+			Assignee: "mayor",
+			Metadata: map[string]string{"gc.routed_to": "reviewers"},
+		},
+	}, nil))
+
+	opts := testOpts(a, "BL-42")
+	code := doSling(opts, deps, deps.Store, stdout, stderr)
+	if code != 0 {
+		t.Fatalf("doSling returned %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "skipping (idempotent)") {
+		t.Fatalf("stdout = %q, want no idempotent skip", stdout.String())
+	}
+	assertStoreRoutedTo(t, deps.Store, "BL-42", "mayor")
+	if !strings.Contains(stderr.String(), "re-routing") {
+		t.Errorf("stderr = %q, want re-routing warning", stderr.String())
 	}
 }
 
@@ -9630,6 +9696,216 @@ func TestCmdSlingMultiDefaultTargetsEmptyEntryRejected(t *testing.T) {
 	if !strings.Contains(stderr.String(), "empty entry") {
 		t.Errorf("stderr = %q, want to mention 'empty entry'", stderr.String())
 	}
+}
+
+// claimedRoutedElsewhereStore seeds id open, assigned to "mayor" and routed to
+// "reviewers": the target claims it but its route is stale, so a sling to mayor
+// re-routes it without attaching a formula.
+func claimedRoutedElsewhereStore(id string) beads.Store {
+	return beads.NewMemStoreFrom(0, []beads.Bead{{
+		ID:       id,
+		Title:    id,
+		Type:     "task",
+		Status:   "open",
+		Assignee: "mayor",
+		Metadata: map[string]string{"gc.routed_to": "reviewers"},
+	}}, nil)
+}
+
+func TestSlingDryRunClaimedBeadRoutedElsewhereShowsRerouteOnly(t *testing.T) {
+	runner := newFakeRunner()
+	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
+	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1), DefaultSlingFormula: strPtr("code-review")}
+
+	deps, stdout, stderr := testDeps(cfg, runtime.NewFake(), runner.run)
+	deps = slingDepsWithStore(deps, claimedRoutedElsewhereStore("BL-1"))
+	opts := testOpts(a, "BL-1")
+	opts.DryRun = true
+	if code := doSling(opts, deps, deps.Store, stdout, stderr); code != 0 {
+		t.Fatalf("dry run returned %d; stderr: %s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "Re-route only:") {
+		t.Errorf("dry run should say the claimed bead is only re-routed; got:\n%s", out)
+	}
+	if strings.Contains(out, "Default formula:") || strings.Contains(out, "gc formula cook") {
+		t.Errorf("dry run should not preview a formula attach onto claimed work; got:\n%s", out)
+	}
+	if !strings.Contains(out, "bd update 'BL-1' --set-metadata gc.routed_to=mayor") {
+		t.Errorf("dry run should still show the route command; got:\n%s", out)
+	}
+
+	// With --reassign the live run clears the claim and attaches the formula.
+	stdout.Reset()
+	opts.Reassign = true
+	if code := doSling(opts, deps, deps.Store, stdout, stderr); code != 0 {
+		t.Fatalf("dry run --reassign returned %d; stderr: %s", code, stderr.String())
+	}
+	if out := stdout.String(); strings.Contains(out, "Re-route only:") || !strings.Contains(out, "Default formula:") {
+		t.Errorf("dry run --reassign should preview the formula attach; got:\n%s", out)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("dry run executed commands: %v", runner.calls)
+	}
+}
+
+func TestSlingDryRunBatchClaimedChildRoutedElsewhereShowsRerouteOnly(t *testing.T) {
+	runner := newFakeRunner()
+	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
+	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
+
+	q := newFakeChildQuerier()
+	q.beadsByID["CVY-1"] = beads.Bead{ID: "CVY-1", Type: "convoy", Status: "open"}
+	children := []beads.Bead{
+		{ID: "BL-1", Status: "open", Assignee: "mayor", Metadata: map[string]string{"gc.routed_to": "reviewers"}},
+		{ID: "BL-2", Status: "open"},
+	}
+	q.childrenOf["CVY-1"] = children
+	for _, c := range children {
+		q.beadsByID[c.ID] = c
+	}
+
+	deps, stdout, stderr := testDeps(cfg, runtime.NewFake(), runner.run)
+	opts := testOpts(a, "CVY-1")
+	opts.OnFormula = "code-review"
+	opts.DryRun = true
+	if code := doSlingBatch(opts, deps, q, stdout, stderr); code != 0 {
+		t.Fatalf("dry run returned %d; stderr: %s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "BL-1 (open) → would re-route only") {
+		t.Errorf("claimed child BL-1 should preview a re-route only; got:\n%s", out)
+	}
+	if strings.Contains(out, "gc formula cook code-review --attach BL-1") {
+		t.Errorf("dry run should not cook a formula onto claimed BL-1; got:\n%s", out)
+	}
+	if !strings.Contains(out, "gc formula cook code-review --attach BL-2") {
+		t.Errorf("dry run should still cook for unclaimed BL-2; got:\n%s", out)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("dry run executed commands: %v", runner.calls)
+	}
+}
+
+func TestSlingDryRunBatchAllChildrenRouteOnlyOmitsFormulaSection(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		onFormula string
+		agent     config.Agent
+		header    string
+	}{
+		{"on formula", "code-review", config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}, "Attach formula (per open child):"},
+		{"default formula", "", config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1), DefaultSlingFormula: strPtr("code-review")}, "Default formula (per open child):"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := newFakeRunner()
+			cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
+
+			q := newFakeChildQuerier()
+			q.beadsByID["CVY-1"] = beads.Bead{ID: "CVY-1", Type: "convoy", Status: "open"}
+			child := beads.Bead{ID: "BL-1", Status: "open", Assignee: "mayor", Metadata: map[string]string{"gc.routed_to": "reviewers"}}
+			q.childrenOf["CVY-1"] = []beads.Bead{child}
+			q.beadsByID[child.ID] = child
+
+			deps, stdout, stderr := testDeps(cfg, runtime.NewFake(), runner.run)
+			opts := testOpts(tc.agent, "CVY-1")
+			opts.OnFormula = tc.onFormula
+			opts.DryRun = true
+			if code := doSlingBatch(opts, deps, q, stdout, stderr); code != 0 {
+				t.Fatalf("dry run returned %d; stderr: %s", code, stderr.String())
+			}
+			out := stdout.String()
+			if !strings.Contains(out, "BL-1 (open) → would re-route only") {
+				t.Errorf("claimed child BL-1 should preview a re-route only; got:\n%s", out)
+			}
+			if strings.Contains(out, tc.header) || strings.Contains(out, "Would run:") {
+				t.Errorf("no child gets a formula, so the formula section should be omitted; got:\n%s", out)
+			}
+			if !strings.Contains(out, "Route commands (not executed):") {
+				t.Errorf("dry run should still show the route commands; got:\n%s", out)
+			}
+			if len(runner.calls) != 0 {
+				t.Errorf("dry run executed commands: %v", runner.calls)
+			}
+		})
+	}
+}
+
+// An open child already routed to the target is skipped by the live batch
+// (no cook, no route command), so the dry run must not preview either for it.
+// With --force the live batch routes it again, and so does the preview.
+func TestSlingDryRunBatchAlreadyRoutedChildPreviewsNoCookOrRoute(t *testing.T) {
+	newQuerier := func(children ...beads.Bead) *fakeChildQuerier {
+		q := newFakeChildQuerier()
+		q.beadsByID["CVY-1"] = beads.Bead{ID: "CVY-1", Type: "convoy", Status: "open"}
+		q.childrenOf["CVY-1"] = children
+		for _, c := range children {
+			q.beadsByID[c.ID] = c
+		}
+		return q
+	}
+	routed := beads.Bead{ID: "BL-1", Status: "open", ParentID: "CVY-1", Metadata: map[string]string{"gc.routed_to": "mayor"}}
+	fresh := beads.Bead{ID: "BL-2", Status: "open", ParentID: "CVY-1"}
+	a := config.Agent{Name: "mayor", MaxActiveSessions: intPtr(1)}
+	cfg := &config.City{Workspace: config.Workspace{Name: "test-city"}}
+
+	t.Run("skipped child left out", func(t *testing.T) {
+		runner := newFakeRunner()
+		deps, stdout, stderr := testDeps(cfg, runtime.NewFake(), runner.run)
+		opts := testOpts(a, "CVY-1")
+		opts.OnFormula = "code-review"
+		opts.DryRun = true
+		if code := doSlingBatch(opts, deps, newQuerier(routed, fresh), stdout, stderr); code != 0 {
+			t.Fatalf("dry run returned %d; stderr: %s", code, stderr.String())
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "BL-1 (open) → already routed (skip)") {
+			t.Errorf("BL-1 should be listed as already routed; got:\n%s", out)
+		}
+		if strings.Contains(out, "--attach BL-1") || strings.Contains(out, "'BL-1'") {
+			t.Errorf("dry run previews a cook or route for skipped BL-1; got:\n%s", out)
+		}
+		if !strings.Contains(out, "gc formula cook code-review --attach BL-2") || !strings.Contains(out, "'BL-2'") {
+			t.Errorf("dry run should still cook and route BL-2; got:\n%s", out)
+		}
+		if len(runner.calls) != 0 {
+			t.Errorf("dry run executed commands: %v", runner.calls)
+		}
+	})
+
+	t.Run("every child skipped", func(t *testing.T) {
+		runner := newFakeRunner()
+		deps, stdout, stderr := testDeps(cfg, runtime.NewFake(), runner.run)
+		opts := testOpts(a, "CVY-1")
+		opts.OnFormula = "code-review"
+		opts.DryRun = true
+		if code := doSlingBatch(opts, deps, newQuerier(routed), stdout, stderr); code != 0 {
+			t.Fatalf("dry run returned %d; stderr: %s", code, stderr.String())
+		}
+		out := stdout.String()
+		if strings.Contains(out, "Attach formula (per open child):") || strings.Contains(out, "Route commands (not executed):") {
+			t.Errorf("no child is cooked or routed, so neither section should print; got:\n%s", out)
+		}
+	})
+
+	t.Run("force routes it", func(t *testing.T) {
+		runner := newFakeRunner()
+		deps, stdout, stderr := testDeps(cfg, runtime.NewFake(), runner.run)
+		opts := testOpts(a, "CVY-1")
+		opts.OnFormula = "code-review"
+		opts.Force = true
+		opts.DryRun = true
+		if code := doSlingBatch(opts, deps, newQuerier(routed), stdout, stderr); code != 0 {
+			t.Fatalf("dry run returned %d; stderr: %s", code, stderr.String())
+		}
+		out := stdout.String()
+		if strings.Contains(out, "already routed (skip)") {
+			t.Errorf("--force routes BL-1 again, so it should not be listed as skipped; got:\n%s", out)
+		}
+		if !strings.Contains(out, "gc formula cook code-review --attach BL-1") || !strings.Contains(out, "'BL-1'") {
+			t.Errorf("--force dry run should cook and route BL-1; got:\n%s", out)
+		}
+	})
 }
 
 // Review 6a: on a single-store bd-1.0.5 city the bead-policy layer maps the

@@ -9,6 +9,8 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	"github.com/gastownhall/gascity/internal/platform/livefile"
 )
 
 // sinceScanSkew is the margin a backward walk answering a Since filter keeps
@@ -206,7 +208,7 @@ func readFilteredSince(ctx context.Context, path string, filter Filter) ([]Event
 	if filter.Since.IsZero() {
 		return nil, false, nil
 	}
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// No active log is not the same as no history: archives may

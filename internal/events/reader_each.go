@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/gastownhall/gascity/internal/platform/livefile"
 )
 
 // ReadFilteredEach calls fn, in order, for each event ReadFiltered's full read
@@ -67,7 +69,7 @@ func ReadFilteredEach(ctx context.Context, path string, filter Filter, fn func(E
 		}
 	}
 
-	f, err := os.Open(path)
+	f, err := livefile.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil

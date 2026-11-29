@@ -169,7 +169,7 @@ func TestManagedDoltReadOnlyStateDirectClassifiesHangAsTimeout(t *testing.T) {
 	}
 
 	start := time.Now()
-	state, stateErr := managedDoltReadOnlyStateDirect(host, port, "root")
+	state, stateErr := managedDoltReadOnlyStateDirect(host, port, "root", "")
 	elapsed := time.Since(start)
 	if elapsed < 4*time.Second {
 		t.Fatalf("managedDoltReadOnlyStateDirect returned after %s, want it to have waited out its own 5s context deadline", elapsed)
@@ -261,7 +261,7 @@ func TestManagedDoltHealthCheckReadOnlyTimeoutStaysHealthy(t *testing.T) {
 	stubDoltAnswersProbeButHangsOnShowDatabases(t, 3*time.Second)
 	withShortSQLCommandTimeout(t, time.Second)
 
-	report, err := managedDoltHealthCheck("127.0.0.1", "1", "root", true)
+	report, err := managedDoltHealthCheckFor("127.0.0.1", "1", "root", true, managedDoltHealthTarget{})
 	if err != nil {
 		t.Fatalf("managedDoltHealthCheck with a read-only step that times out after the probe answered = %v, want no error", err)
 	}
@@ -314,7 +314,7 @@ func TestManagedDoltHealthCheckConnectionCountTimeoutStaysHealthy(t *testing.T) 
 	stubDoltAnswersProbeButHangsOnProcesslist(t, 3*time.Second)
 	withShortSQLCommandTimeout(t, time.Second)
 
-	report, err := managedDoltHealthCheck("127.0.0.1", "1", "root", false)
+	report, err := managedDoltHealthCheckFor("127.0.0.1", "1", "root", false, managedDoltHealthTarget{})
 	if err != nil {
 		t.Fatalf("managedDoltHealthCheck with a connection-count step that times out = %v, want no error", err)
 	}
@@ -415,11 +415,12 @@ func stubGCBinaryForHealthProbe(t *testing.T, healthCheckExit, queryProbeExit in
 // straight out of the bundled provider script and runs the real thing as a
 // bash subprocess (mirroring TestServerReachableReflectsDoltExit's own
 // extractShellFunction convention), with GC_BIN pointed at a stub gc that
-// answers health-check/query-probe with the given exit codes. tcp_check and
-// is_remote are overridden to isolate this test to the health-check/
-// query-probe exit-code decision op_health makes — TCP reachability and
-// read-only detection are covered elsewhere and are not what ga-z3c6p is
-// about. Returns the process's exit code.
+// answers health-check/query-probe with the given exit codes. tcp_check,
+// is_remote and the city-database lookups are overridden to isolate this
+// test to the health-check/query-probe exit-code decision op_health makes —
+// TCP reachability, read-only detection and the city-database checks are
+// covered elsewhere and are not what ga-z3c6p is about. Returns the
+// process's exit code.
 func runOpHealthAgainstStub(t *testing.T, healthCheckExit, queryProbeExit int) int {
 	t.Helper()
 	script := filepath.Join("..", "..", "examples", "bd", "assets", "scripts", "gc-beads-bd.sh")
@@ -434,12 +435,18 @@ func runOpHealthAgainstStub(t *testing.T, healthCheckExit, queryProbeExit int) i
 		"tcp_check() { return 0; }",
 		"is_remote() { return 0; }",
 		"connect_host() { printf '127.0.0.1'; }",
+		// No city database: op_health's database checks (health_data_read_gate,
+		// check_city_database) are covered by gc_beads_bd_health_data_read_test.
+		"city_health_database() { :; }",
+		"city_health_data_dir() { :; }",
 		extractShellFunction(t, text, "die"),
 		extractShellFunction(t, text, "die_unobservable"),
 		extractShellFunction(t, text, "resolve_gc_helper_bin"),
 		extractShellFunction(t, text, "load_health_check_from_gc"),
 		extractShellFunction(t, text, "do_query_probe"),
 		extractShellFunction(t, text, "get_connection_count"),
+		extractShellFunction(t, text, "health_data_read_gate"),
+		extractShellFunction(t, text, "health_store_open_gate"),
 		extractShellFunction(t, text, "op_health"),
 		"op_health",
 	}, "\n")
@@ -448,6 +455,8 @@ func runOpHealthAgainstStub(t *testing.T, healthCheckExit, queryProbeExit int) i
 	cmd := exec.Command("bash", "-c", composed)
 	cmd.Env = append(os.Environ(),
 		"GC_BIN="+gcBin,
+		// A city dir with no .beads: health_store_open_gate has no store to open.
+		"GC_CITY_PATH="+t.TempDir(),
 		"DOLT_PORT=1",
 		"DOLT_USER=root",
 		"DOLT_PASSWORD=",

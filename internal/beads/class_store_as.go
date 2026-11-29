@@ -196,6 +196,10 @@ func passesClassGate[T any]() bool {
 		*ChildrenBatchLister, *ExactBatchGetter, *CachedReadExact, *ReadOnlyReporter,
 		*RowWitness, *ParentProjectionWaiter, *AbsentBlockedReader,
 		*CacheStatsReporter, *CacheLivenessReporter, *CachedLister,
+		// CtxLister is List with a deadline: a read that can neither create nor reclass.
+		// It has no leg-role adapter in leg_reads.go, so reach it only through a
+		// leg's Strict reader; on a federated or relic leg it would read below the leg.
+		*CtxLister,
 		*ConditionalAssignmentReleaser, *ConditionalAssigneeTransferer:
 		return true
 	}

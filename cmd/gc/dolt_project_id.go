@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,10 +17,13 @@ import (
 
 	gcapi "github.com/gastownhall/gascity/internal/api"
 	"github.com/gastownhall/gascity/internal/beads/contract"
+	"github.com/gastownhall/gascity/internal/beads/proxyendpoint"
 	"github.com/gastownhall/gascity/internal/doltpool"
 	"github.com/gastownhall/gascity/internal/events"
 	"github.com/gastownhall/gascity/internal/fsys"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/spf13/cobra"
+	beadslib "github.com/steveyegge/beads"
 )
 
 type managedDoltProjectIDReport struct {
@@ -98,10 +102,23 @@ func newEnsureProjectIDCmd(stdout, stderr io.Writer) *cobra.Command {
 		Short:  "Ensure local metadata and the Dolt metadata table share a project identity",
 		Hidden: true,
 		Args:   cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			rec, closeRecorder := openProjectIdentityEventRecorder(cityPath, stderr)
 			defer closeRecorder()
-			report, err := ensureManagedDoltProjectIDWithRecorder(metadataPath, host, port, user, database, cityPath, rec)
+			target := contract.DoltConnectionTarget{
+				Host: host, Port: port, User: user, Database: database,
+			}
+			// An omitted --port means "resolve from the binding bd persisted";
+			// an explicitly empty --port still fails loudly as a missing port.
+			if !cmd.Flags().Changed("port") {
+				var err error
+				target, err = resolveProviderOwnedProjectIdentityTarget(metadataPath, cityPath, database, user)
+				if err != nil {
+					fmt.Fprintf(stderr, "gc dolt-state ensure-project-id: %v\n", err) //nolint:errcheck
+					return errExit
+				}
+			}
+			report, err := ensureManagedDoltProjectIDAtTarget(metadataPath, target, cityPath, rec)
 			if err != nil {
 				fmt.Fprintf(stderr, "gc dolt-state ensure-project-id: %v\n", err) //nolint:errcheck
 				return errExit
@@ -123,7 +140,6 @@ func newEnsureProjectIDCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&cityPath, "city", "", "city root (required for event emission)")
 	_ = cmd.MarkFlagRequired("city")
 	_ = cmd.MarkFlagRequired("metadata")
-	_ = cmd.MarkFlagRequired("port")
 	_ = cmd.MarkFlagRequired("database")
 	return cmd
 }
@@ -140,6 +156,12 @@ func openProjectIdentityEventRecorder(cityPath string, stderr io.Writer) (events
 }
 
 func ensureManagedDoltProjectIDWithRecorder(metadataPath, host, port, user, database string, cityPath string, rec events.Recorder) (managedDoltProjectIDReport, error) {
+	return ensureManagedDoltProjectIDAtTarget(metadataPath, contract.DoltConnectionTarget{
+		Host: host, Port: port, User: user, Database: database,
+	}, cityPath, rec)
+}
+
+func ensureManagedDoltProjectIDAtTarget(metadataPath string, target contract.DoltConnectionTarget, cityPath string, rec events.Recorder) (managedDoltProjectIDReport, error) {
 	metadataPath = strings.TrimSpace(metadataPath)
 	if metadataPath == "" {
 		return managedDoltProjectIDReport{}, fmt.Errorf("missing metadata path")
@@ -148,7 +170,12 @@ func ensureManagedDoltProjectIDWithRecorder(metadataPath, host, port, user, data
 	if err != nil {
 		return managedDoltProjectIDReport{}, err
 	}
-	database = strings.TrimSpace(database)
+	target.Database = strings.TrimSpace(target.Database)
+	target.Socket = strings.TrimSpace(target.Socket)
+	target.Host = strings.TrimSpace(target.Host)
+	target.Port = strings.TrimSpace(target.Port)
+	target.User = strings.TrimSpace(target.User)
+	database := target.Database
 	if database == "" {
 		return managedDoltProjectIDReport{}, fmt.Errorf("missing database")
 	}
@@ -165,8 +192,23 @@ func ensureManagedDoltProjectIDWithRecorder(metadataPath, host, port, user, data
 	}
 	metadataOK := metadataProjectID != ""
 
-	// Pooled handle owned by internal/doltpool; do not Close.
-	db, err := managedDoltOpenDatabase(host, port, user, database)
+	// TCP and socket handles are pooled by internal/doltpool and never
+	// closed here. A local proxied-server scope's TCP endpoint is its bd
+	// proxy's data port, which serves only a BDPROXY1-authenticated
+	// connection, so it gets a private handle that dials through the proxy
+	// root and is closed before return (identitySessionDialsThroughProxy).
+	var db *sql.DB
+	switch {
+	case target.Socket != "":
+		db, err = managedDoltOpenDatabaseSocket(target.Socket, target.User, database)
+	case identitySessionDialsThroughProxy(target):
+		db, err = providerOwnedProxyOpenDatabase(scopeRoot, target.Host, target.Port, target.User, database)
+		if err == nil {
+			defer db.Close() //nolint:errcheck // private handle; nothing to report after the identity work
+		}
+	default:
+		db, err = managedDoltOpenDatabase(target.Host, target.Port, target.User, database)
+	}
 	if err != nil {
 		return managedDoltProjectIDReport{}, err
 	}
@@ -296,6 +338,54 @@ func restoreIdentityFromCanonical(fs fsys.FS, scopeRoot, metadataPath, canonical
 		identityUpdated: true,
 		metadataUpdated: metadataUpdated,
 	}, nil
+}
+
+func resolveProviderOwnedProjectIdentityTarget(metadataPath, cityPath, database, user string) (contract.DoltConnectionTarget, error) {
+	return resolveProviderOwnedProjectIdentityTargetWithProcessTable(metadataPath, cityPath, database, user, proxyendpoint.DefaultProcessTable())
+}
+
+func resolveProviderOwnedProjectIdentityTargetWithProcessTable(metadataPath, cityPath, database, user string, processTable proxyendpoint.ProcessTable) (contract.DoltConnectionTarget, error) {
+	scopeRoot, err := scopeRootFromMetadataPath(metadataPath)
+	if err != nil {
+		return contract.DoltConnectionTarget{}, err
+	}
+	target, err := contract.ResolveDoltConnectionTarget(fsys.OSFS{}, cityPath, scopeRoot)
+	if err != nil {
+		return contract.DoltConnectionTarget{}, fmt.Errorf("resolve provider-owned Dolt binding: %w", err)
+	}
+	if strings.EqualFold(strings.TrimSpace(target.DoltMode), "proxied-server") && target.Socket == "" && target.Port == "" {
+		target, err = resolveLocalProxiedProjectIdentityTarget(scopeRoot, target, processTable)
+		if err != nil {
+			return contract.DoltConnectionTarget{}, err
+		}
+	}
+	if target.Socket == "" && target.Port == "" {
+		return contract.DoltConnectionTarget{}, fmt.Errorf("provider-owned Dolt binding for %s has no SQL endpoint", scopeRoot)
+	}
+	target.Database = strings.TrimSpace(database)
+	if strings.TrimSpace(user) != "" {
+		target.User = strings.TrimSpace(user)
+	}
+	return target, nil
+}
+
+func resolveLocalProxiedProjectIdentityTarget(scopeRoot string, target contract.DoltConnectionTarget, processTable proxyendpoint.ProcessTable) (contract.DoltConnectionTarget, error) {
+	root, err := proxyendpoint.ProviderRoot(scopeRoot)
+	if err != nil {
+		return contract.DoltConnectionTarget{}, fmt.Errorf("resolve provider-owned proxy root for %s: %w", scopeRoot, err)
+	}
+	endpoint := proxyendpoint.Inspect(root, processTable)
+	if !endpoint.Verdict.Live() {
+		if endpoint.Err == nil {
+			return contract.DoltConnectionTarget{}, fmt.Errorf("provider-owned proxy endpoint %s is not live (%s)", root, endpoint.Verdict)
+		}
+		return contract.DoltConnectionTarget{}, fmt.Errorf("provider-owned proxy endpoint %s is not live (%s): %w", root, endpoint.Verdict, endpoint.Err)
+	}
+	target.Host = proxyendpoint.Host
+	target.Port = strconv.Itoa(endpoint.Record.Port)
+	target.Socket = ""
+	target.External = false
+	return target, nil
 }
 
 func managedDoltProjectIDFields(report managedDoltProjectIDReport) []string {
@@ -644,6 +734,75 @@ func managedDoltOpenDatabase(host, port, user, database string) (*sql.DB, error)
 		return nil, fmt.Errorf("missing database")
 	}
 	return doltpool.Open(host, port, user, managedDoltPassword(), database)
+}
+
+// identitySessionDialsThroughProxy reports whether an identity session for
+// target must dial through its scope's bd proxy root. Only a local
+// proxied-server binding resolves to the proxy's own data port, which serves
+// only a BDPROXY1-authenticated connection. An externally bound proxied scope
+// resolves to its external Dolt upstream (the sidecar's external block), a
+// plain MySQL server that must not be sent the proxy hello; a socket target is
+// dialed by its socket.
+func identitySessionDialsThroughProxy(target contract.DoltConnectionTarget) bool {
+	return target.Socket == "" && !target.External &&
+		strings.EqualFold(strings.TrimSpace(target.DoltMode), "proxied-server")
+}
+
+// providerOwnedProxyDriverTimeout is the driver-level socket deadline for a
+// proxied identity session. It sits above the 5s context budget
+// ensureManagedDoltProjectIDAtTarget carries, so the context ends a slow
+// session and this is only the backstop.
+const providerOwnedProxyDriverTimeout = 10 * time.Second
+
+// providerOwnedProxyOpenDatabase opens a private *sql.DB, which the caller
+// closes, against a bd proxy's data port for one scope. Every connection is
+// dialed by beadslib.DialProxyData under the proxy root
+// proxyendpoint.ProviderRoot resolves for scopeRoot: the data port requires
+// the BDPROXY1 hello before any MySQL byte, and a plain MySQL dial stalls
+// until the caller's deadline. bd's library reads the proxy secret; gc never
+// does. The handle stays out of internal/doltpool because bd's idle watcher
+// counts every open connection, and a pooled idle one would defer the proxy's
+// retirement.
+func providerOwnedProxyOpenDatabase(scopeRoot, host, port, user, database string) (*sql.DB, error) {
+	root, err := proxyendpoint.ProviderRoot(scopeRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve provider-owned proxy root for %s: %w", scopeRoot, err)
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		host = proxyendpoint.Host
+	}
+	portNum, err := strconv.Atoi(strings.TrimSpace(port))
+	if err != nil || portNum <= 0 {
+		return nil, fmt.Errorf("invalid proxy data port %q for %s", port, scopeRoot)
+	}
+	user = strings.TrimSpace(user)
+	if user == "" {
+		user = "root"
+	}
+	database = strings.TrimSpace(database)
+	if database == "" {
+		return nil, fmt.Errorf("missing database")
+	}
+	cfg := mysql.NewConfig()
+	cfg.User = user
+	cfg.Passwd = managedDoltPassword()
+	cfg.Net = "tcp"
+	cfg.Addr = net.JoinHostPort(host, strconv.Itoa(portNum))
+	cfg.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return beadslib.DialProxyData(ctx, root, host, portNum)
+	}
+	cfg.DBName = database
+	cfg.Timeout = providerOwnedProxyDriverTimeout
+	cfg.ReadTimeout = providerOwnedProxyDriverTimeout
+	cfg.WriteTimeout = providerOwnedProxyDriverTimeout
+	cfg.AllowNativePasswords = true
+	cfg.ParseTime = true
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("opening proxied dolt connection to %s/%s: %w", cfg.Addr, database, err)
+	}
+	return sql.OpenDB(connector), nil
 }
 
 func managedDoltOpenDatabaseSocket(socket, user, database string) (*sql.DB, error) {

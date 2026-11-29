@@ -61,6 +61,7 @@ func TestDoSlingNudgeNamepoolInstanceReachesRunningSession(t *testing.T) {
 	prev := startNudgePoller
 	startNudgePoller = func(_, _, _ string) error { return nil }
 	t.Cleanup(func() { startNudgePoller = prev })
+	isolateCityNudgesStore(t, deps.CityPath, deps.Store)
 
 	doSlingNudge(&a, deps.CityName, deps.CityPath, cfg, sp, deps.Store, "", stdout, stderr)
 
