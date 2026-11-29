@@ -467,6 +467,46 @@ func TestGcBdClassGuardKnowsTheFleetsFlags(t *testing.T) {
 	})
 }
 
+// TestGcBdSplitLabelRemovePrefixIsRefused: on every bd whose `label remove`
+// takes --prefix (Enterprise 1.3.0, the fork's 1.96.1), that flag makes every
+// positional a bead id and strips each one's labels matching the prefix, while
+// the judge reads the last positional as the one label removed. It is refused
+// in either position; the plain removal is still judged and forwarded.
+func TestGcBdSplitLabelRemovePrefixIsRefused(t *testing.T) {
+	takesPrefix := 0
+	for _, inv := range bdflags.Inventories() {
+		hasPrefix := false
+		for _, f := range inv.Flags("label remove") {
+			hasPrefix = hasPrefix || f.Name == "prefix"
+		}
+		if !hasPrefix {
+			continue
+		}
+		takesPrefix++
+		t.Run(inv.Name, func(t *testing.T) {
+			deps := splitTestDeps(nil, func(string) (beads.Bead, bdReadResult) {
+				return beads.Bead{ID: "demo-1", Type: "task", Labels: []string{"order-tracking", "triage"}}, bdReadFound
+			})
+			deps.inventory = func() (*bdflags.Inventory, error) { return inv, nil }
+			for _, argv := range [][]string{
+				{"label", "remove", "--prefix", "order-", "demo-1", "demo-2"},
+				{"label", "remove", "demo-1", "demo-2", "--prefix", "order-"},
+			} {
+				g := bdClassFlipGuard(splitGuardTestCity(), t.TempDir(), argv, deps)
+				if g.refusal == "" || !strings.Contains(g.refusal, "--prefix") {
+					t.Errorf("gc bd %s: refusal=%q, want --prefix refused", strings.Join(argv, " "), g.refusal)
+				}
+			}
+			if g := bdClassFlipGuard(splitGuardTestCity(), t.TempDir(), []string{"label", "remove", "demo-1", "triage"}, deps); g.refusal != "" {
+				t.Errorf("plain label remove of a class-free label refused: %q", g.refusal)
+			}
+		})
+	}
+	if takesPrefix < 2 {
+		t.Fatalf("%d pinned inventories give label remove --prefix, want at least the Enterprise and fork builds", takesPrefix)
+	}
+}
+
 // TestGcBdImportDryRunReportsAndSkipInfraNamesDependents covers two review
 // nits: an import --dry-run writes nothing, so it is reported rather than
 // refused; and a kept row whose dependency points at a left-out

@@ -751,8 +751,9 @@ How a command gets through:
   tag's. Instead gc walks the binary's `--help` for every visible command and
   compares the commands, aliases and flags (shorthand, type, default,
   no-value default, usage) with the visible projection of each pinned
-  inventory: bd 1.3.2, bd 1.3.4 (bd 1.3.3 has the same tree), and the
-  bd 1.3.0 Enterprise build at commit `77612097cec0`. A binary that
+  inventory: bd 1.3.2, bd 1.3.4 (bd 1.3.3 has the same tree), the
+  bd 1.3.0 Enterprise build at commit `77612097cec0`, and the Voxist fork's
+  bd 1.96.1 at commit `296b01a30854` (the `deps.env` pin). A binary that
   matches one is judged against that inventory; any other is refused, with a `gc_bd.refused` event and a
   `gc doctor` error (check `bd-command-inventory`, which `gc start` also
   warns about). The inventory is bd's own command tree, hidden flags
@@ -859,7 +860,10 @@ gc serves its own `release-if-current` itself.
 - `update`, `label add`, `label remove`, `tag` and `set-state`: the write is
   judged against the bead its id resolves to. If the id resolves to no bead,
   to a different bead (a short or partial id), or cannot be read, a write that
-  touches type, labels or metadata is refused.
+  touches type, labels or metadata is refused. `label remove --prefix`
+  (Enterprise 1.3.0, the Voxist fork's bd) is refused: it removes every label
+  matching the prefix from every bead named, which the judge cannot read
+  back as one label on one bead.
 - Metadata (`create` and `update --metadata`, `update --set-metadata`, the
   nodes of a `create --graph` plan, the rows of an `import`) is classified as
   each of the city's stores reads it back once bd has stored it. They agree on

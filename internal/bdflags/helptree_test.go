@@ -83,21 +83,7 @@ func TestParseHelpReadsCobraHelp(t *testing.T) {
 // records where it came from, and the cobra/pflag bd was built with equal the
 // versions gc's mirror resolves with (go.mod), so Resolve parses as bd does.
 func TestInventoryProvenanceMatchesGoMod(t *testing.T) {
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gomod []byte
-	for {
-		if gomod, err = os.ReadFile(filepath.Join(dir, "go.mod")); err == nil {
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("go.mod not found")
-		}
-		dir = parent
-	}
+	gomod := readRepoRootFile(t, "go.mod")
 	version := func(module string) string {
 		m := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(module) + `\s+(\S+)`).FindSubmatch(gomod)
 		if m == nil {
@@ -114,6 +100,68 @@ func TestInventoryProvenanceMatchesGoMod(t *testing.T) {
 		if p.CobraVersion != cobraV || p.PflagVersion != pflagV {
 			t.Errorf("%s was built with cobra %s / pflag %s; gc's mirror uses cobra %s / pflag %s", inv.Name, p.CobraVersion, p.PflagVersion, cobraV, pflagV)
 		}
+	}
+}
+
+// TestPinnedBdHasAnInventory: the bd that deps.env pins for CI and images is a
+// bd a split city's gc bd must run, so it needs a pinned inventory. A bd built
+// from source (BD_SOURCE_REF) is matched by commit; a released bd by version.
+// Without one, every gc bd command on a split city is refused, which only the
+// nightly split-storage acceptance run would otherwise notice. A repin
+// regenerates the inventory in the same change:
+//
+//	internal/bdflags/inventorygen/generate.sh <name>=<bd clone>@<BD_SOURCE_REF>#<build tags>
+func TestPinnedBdHasAnInventory(t *testing.T) {
+	pins := map[string]string{}
+	for _, line := range strings.Split(string(readRepoRootFile(t, "deps.env")), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok && !strings.HasPrefix(key, "#") {
+			pins[key] = strings.Trim(strings.TrimSpace(value), `"'`)
+		}
+	}
+	want := strings.TrimPrefix(pins["BD_VERSION"], "v")
+	if ref := pins["BD_SOURCE_REF"]; ref != "" {
+		for _, inv := range Inventories() {
+			if inv.Provenance.Commit != ref {
+				continue
+			}
+			if inv.Version != want {
+				t.Fatalf("inventory %s was dumped from BD_SOURCE_REF %s at bd version %s, but deps.env pins BD_VERSION %s", inv.Name, ref, inv.Version, pins["BD_VERSION"])
+			}
+			return
+		}
+		t.Fatalf("deps.env pins bd %s (BD_SOURCE_REF %s) and no pinned inventory was dumped from that commit", pins["BD_VERSION"], ref)
+	}
+	if want == "" {
+		t.Fatal("deps.env pins neither BD_SOURCE_REF nor BD_VERSION")
+	}
+	for _, inv := range Inventories() {
+		if inv.Version == want {
+			return
+		}
+	}
+	t.Fatalf("deps.env pins bd release %s and no pinned inventory has that version", pins["BD_VERSION"])
+}
+
+// readRepoRootFile reads name from the nearest directory at or above the test's
+// working directory that holds it: the module root under go test, the runfiles
+// root under Bazel (the file must be in the test's data).
+func readRepoRootFile(t *testing.T, name string) []byte {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil {
+			return data
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatalf("%s not found at or above the test's working directory", name)
+		}
+		dir = parent
 	}
 }
 
