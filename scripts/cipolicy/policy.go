@@ -457,7 +457,15 @@ const (
 	// v1.96.1) and BD_SOURCE_REF (9dbe41b77 -> 296b01a30) at nightly.yml's two
 	// pin sites, nothing else. Taken from the candidate digest
 	// TestCurrentWorkflowsMatchPolicy printed for the repinned workflow.
-	expectedNightlyExecutionHash = "73b273d34093640ebf552beb64636605fc136930f72bc1d20bf36d95f4f9a814"
+	// Bumped (ga-05vt3.46): tier-b gains one step after the v1.5.0-rc1 tag
+	// fetch, `.github/scripts/install-split-rc1-bd.sh v1.5.0-rc1`, which
+	// installs that tag's own deps.env bd release (SHA-256 verified by
+	// install-bd-archive.sh) off PATH and exports
+	// GC_ACCEPTANCE_SPLIT_RC1_BD_BIN for the split-storage scenario's rc1
+	// phase. No new job, trigger, permission or secret. Taken from the
+	// candidate digest TestCurrentWorkflowsMatchPolicy printed for the changed
+	// workflow.
+	expectedNightlyExecutionHash = "93277a513b7ea9bc6140c98e9a8efcce8aa2b61a4862a502126f5d0333c0cb47"
 	// Setup action: reviewed delta (Go module fetch resilience) is setup-go
 	// `cache: false` and one step right after it,
 	// `uses: ./.github/actions/go-mod-download`. Then the claude-version

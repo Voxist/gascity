@@ -174,8 +174,13 @@ jobs:
           install-claude-cli: "false"
       - name: Fetch the v1.5.0-rc1 tag for the split-storage upgrade scenario
         # TestSplitStorageMigratedFormulaCompletes builds gc from this tag; the
-        # checkout above is shallow and tagless.
-        run: git fetch --no-tags --depth=1 origin +refs/tags/v1.5.0-rc1:refs/tags/v1.5.0-rc1
+        # checkout above is shallow and tagless. Fetched from gastownhall/gascity
+        # by URL, not origin: a fork's origin need not carry upstream's tags.
+        run: git fetch --no-tags --depth=1 https://github.com/gastownhall/gascity +refs/tags/v1.5.0-rc1:refs/tags/v1.5.0-rc1
+      - name: Install v1.5.0-rc1's bd for the split-storage upgrade scenario
+        # The scenario's rc1 phase runs the bd rc1 shipped with (see
+        # nightly.yml's tier-b job, which installs it the same way).
+        run: .github/scripts/install-split-rc1-bd.sh v1.5.0-rc1
       - name: Run acceptance B shard
         run: GC_REQUIRE_ACCEPTANCE_SPLIT_RC1_GC=1 GO_TEST_TAGS=acceptance_b GO_TEST_TIMEOUT=10m GO_TEST_COUNT=1 ./scripts/test-go-test-shard ./test/acceptance/tier_b ${{ matrix.shard_index }} 3
 

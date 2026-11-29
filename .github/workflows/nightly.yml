@@ -34,6 +34,15 @@ jobs:
         # by URL, not origin: a fork's origin need not carry upstream's tags.
         run: git fetch --no-tags --depth=1 https://github.com/gastownhall/gascity +refs/tags/v1.5.0-rc1:refs/tags/v1.5.0-rc1
 
+      - name: Install v1.5.0-rc1's bd for the split-storage upgrade scenario
+        # The same scenario runs its v1.5.0-rc1 phase on the bd rc1 shipped
+        # with (that tag's deps.env BD_VERSION): rc1's linked beads library
+        # opens only that bd's schema, and the bd under test may be newer (a
+        # source pin, BD_SOURCE_REF). Installed off PATH, for that phase only
+        # (GC_ACCEPTANCE_SPLIT_RC1_BD_BIN); the scenario then upgrades the
+        # schema with the bd under test, as an operator leaving rc1 does.
+        run: .github/scripts/install-split-rc1-bd.sh v1.5.0-rc1
+
       - name: Tier B lifecycle tests
         env:
           ACCEPTANCE_B_TIMEOUT: 20m
