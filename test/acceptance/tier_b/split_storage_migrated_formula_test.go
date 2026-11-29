@@ -26,7 +26,10 @@
 //     migration is run by a v1.5.0-rc1 gc (GC_ACCEPTANCE_SPLIT_RC1_GC_BIN, or
 //     built here from the tag when the clone has it). Booting that city with
 //     this binary must refuse and name the repair command; running it repairs
-//     the city.
+//     the city. The rc1 phase runs GC_ACCEPTANCE_SPLIT_RC1_BD_BIN when set,
+//     the bd rc1 shipped with: its linked beads library opens only that bd's
+//     schema. The bd under test then upgrades the work store's schema with
+//     explicit consent, after a boot that must not have upgraded it itself.
 //   - BornSplit: a city with [storage] from its first boot. The control.
 //   - RawBdStrandAfterCutover / RawBdStrandAfterFreshMigration: a born-split
 //     city, and a freshly migrated one, stranded mid-formula by a plain
@@ -48,7 +51,7 @@
 // Run:
 //
 //	git fetch --no-tags --depth=1 https://github.com/gastownhall/gascity +refs/tags/v1.5.0-rc1:refs/tags/v1.5.0-rc1
-//	make test-acceptance-split-storage GC_ACCEPTANCE_BD_BIN=/path/to/bd-1.3.1
+//	make test-acceptance-split-storage GC_ACCEPTANCE_BD_BIN=/path/to/bd GC_ACCEPTANCE_SPLIT_RC1_BD_BIN=/path/to/bd-1.3.1
 package tierb_test
 
 import (
@@ -75,6 +78,13 @@ const (
 	splitRC1GCBinEnv = "GC_ACCEPTANCE_SPLIT_RC1_GC_BIN"
 	// splitRequireRC1Env makes a missing rc1 binary fatal instead of a skip.
 	splitRequireRC1Env = "GC_REQUIRE_ACCEPTANCE_SPLIT_RC1_GC"
+	// splitRC1BDBinEnv names the bd the v1.5.0-rc1 phase runs: one whose schema
+	// that gc's linked beads library can open (v66, bd 1.3.4). Unset, the phase
+	// runs the bd under test, which is that bd wherever the bd under test is
+	// a 1.3.x release. A bd under test with a newer schema needs it: v1.5.0-rc1
+	// cannot open a database the newer bd created, and a real rc1-era city
+	// never had one.
+	splitRC1BDBinEnv = "GC_ACCEPTANCE_SPLIT_RC1_BD_BIN"
 
 	// splitRepairCommand is the command a boot refusal of an unrepaired
 	// migrated city must name, and the one that repairs it.
@@ -181,7 +191,7 @@ func TestSplitStorageMigratedFormulaCompletes(t *testing.T) {
 	}
 
 	t.Run("FreshMigration", func(t *testing.T) {
-		c := newSplitE2ECity(t, bdPath, doltPath, false, "")
+		c := newSplitE2ECity(t, bdPath, doltPath, false, "", "")
 		root := c.runFirstHalf()
 		edge := c.addWorkEdgeInto(root)
 		c.authorSplit()
@@ -200,18 +210,22 @@ func TestSplitStorageMigratedFormulaCompletes(t *testing.T) {
 		// own supervisor, exactly as an operator who adopted 1.5.0 did. Only
 		// then is the binary under test handed the city.
 		rc1 := splitRC1Binary(t)
-		c := newSplitE2ECity(t, bdPath, doltPath, false, rc1)
+		rc1BD := splitRC1BD(t, bdPath)
+		c := newSplitE2ECity(t, bdPath, doltPath, false, rc1, rc1BD)
 		root := c.runFirstHalf()
 		c.authorSplit()
 		c.migrate()
 		c.handOver()
+		if !sameBinary(rc1BD, bdPath) {
+			c.upgradeWorkStoreSchema(bdPath)
+		}
 		c.expectBootRefusalNamingRepair()
 		c.migrate()
 		c.finishAndAssert(root)
 	})
 
 	t.Run("BornSplit", func(t *testing.T) {
-		c := newSplitE2ECity(t, bdPath, doltPath, true, "")
+		c := newSplitE2ECity(t, bdPath, doltPath, true, "", "")
 		root := c.runFirstHalf()
 		c.finishAndAssert(root)
 	})
@@ -222,7 +236,7 @@ func TestSplitStorageMigratedFormulaCompletes(t *testing.T) {
 	// keep serving (degraded) — boot included — and the in-place repair must
 	// clear it on the running city.
 	t.Run("RawBdStrandAfterCutover", func(t *testing.T) {
-		c := newSplitE2ECity(t, bdPath, doltPath, true, "")
+		c := newSplitE2ECity(t, bdPath, doltPath, true, "", "")
 		root := c.runFirstHalf()
 		c.strandServeDegradedAndRepair(bdPath, root)
 	})
@@ -230,7 +244,7 @@ func TestSplitStorageMigratedFormulaCompletes(t *testing.T) {
 	// The same on a city that ran its first half unsplit and was migrated
 	// with this binary (the FreshMigration shape).
 	t.Run("RawBdStrandAfterFreshMigration", func(t *testing.T) {
-		c := newSplitE2ECity(t, bdPath, doltPath, false, "")
+		c := newSplitE2ECity(t, bdPath, doltPath, false, "", "")
 		root := c.runFirstHalf()
 		c.authorSplit()
 		c.migrate()
@@ -366,6 +380,24 @@ func splitRC1Binary(t *testing.T) string {
 	return bin
 }
 
+// splitRC1BD returns the bd the v1.5.0-rc1 phase runs: splitRC1BDBinEnv when
+// set, otherwise bdPath. A set-but-unusable path is a failure.
+func splitRC1BD(t *testing.T, bdPath string) string {
+	t.Helper()
+	raw := strings.TrimSpace(os.Getenv(splitRC1BDBinEnv))
+	if raw == "" {
+		return bdPath
+	}
+	bin, err := filepath.Abs(raw)
+	if err != nil {
+		t.Fatalf("resolving %s %q: %v", splitRC1BDBinEnv, raw, err)
+	}
+	if info, err := os.Stat(bin); err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+		t.Fatalf("%s %s is not an executable file: %v", splitRC1BDBinEnv, bin, err)
+	}
+	return bin
+}
+
 // buildSplitRC1FromTag extracts the tagged tree with git archive (no worktree
 // is registered, nothing in the clone changes) and builds its gc into a
 // test-owned temp dir. The only network it can need is the Go module proxy
@@ -482,9 +514,16 @@ type splitE2ECity struct {
 	controller *exec.Cmd
 	// controllerDone is closed once controller has exited.
 	controllerDone chan struct{}
+	// upstream is the Dolt server holding the work store; doltPath is the
+	// dolt client that reads it.
+	upstream *helpers.ExternalDolt
+	doltPath string
 }
 
-func newSplitE2ECity(t *testing.T, bdPath, doltPath string, bornSplit bool, preBin string) *splitE2ECity {
+// preBin and preBD are the gc and bd of the pre-cutover phase; "" is the
+// binary under test and bdPath. The database is provisioned by the bd that
+// phase runs, so its schema is one that phase's gc can open.
+func newSplitE2ECity(t *testing.T, bdPath, doltPath string, bornSplit bool, preBin, preBD string) *splitE2ECity {
 	t.Helper()
 	gcBin, err := helpers.ResolveGCPath(testEnvB)
 	if err != nil {
@@ -510,13 +549,24 @@ func newSplitE2ECity(t *testing.T, bdPath, doltPath string, bornSplit bool, preB
 	// forwards only to bd's own binary, never the topology's tool-home
 	// wrapper: TopologyEnv keeps NewEnv's real bd (see WithRealBD).
 	env := splitBinaryEnv(t, helpers.TopologyEnv(t, base, root, bdPath, doltPath), gcBin, filepath.Join(root, "gc-bin"))
-	preEnv := env
+	if preBD == "" {
+		preBD = bdPath
+	}
+	// provisionEnv is the tool environment of the bd that provisions the
+	// database: the bd under test's, or the pre-cutover bd's, which gets tool
+	// links of its own under root/pre so the hand-over's env still resolves
+	// the bd under test.
+	provisionEnv := env
+	if !sameBinary(preBD, bdPath) {
+		provisionEnv = splitBinaryEnv(t, helpers.TopologyEnv(t, base, filepath.Join(root, "pre"), preBD, doltPath), gcBin, filepath.Join(root, "pre-gc-bin"))
+	}
+	preEnv := provisionEnv
 	if preBin != "" {
 		// The pre-cutover binary keeps the isolated HOME too. v1.5.0-rc1
 		// predates GC_SUPERVISOR_ISOLATED_HOME (#7033), and its supervisor
 		// start paths refuse any HOME but the passwd one, so that phase runs
 		// a standalone controller instead (see splitE2ECity.standalone).
-		preEnv = splitBinaryEnv(t, env, preBin, filepath.Join(root, "pre-bin"))
+		preEnv = splitBinaryEnv(t, preEnv, preBin, filepath.Join(root, "pre-bin"))
 	}
 
 	// Registered before the upstream and the city so it runs after both have
@@ -530,7 +580,7 @@ func newSplitE2ECity(t *testing.T, bdPath, doltPath string, bornSplit bool, preB
 	if upstream.Port == strconv.Itoa(splitLegacyDoltPort) {
 		t.Fatalf("the test's Dolt server landed on %d, the host's shared default; acceptance must never touch it", splitLegacyDoltPort)
 	}
-	upstream.ProvisionBeadsDatabase(t, env, bdPath, filepath.Join(root, "provision"), "hosted")
+	upstream.ProvisionBeadsDatabase(t, provisionEnv, preBD, filepath.Join(root, "provision"), "hosted")
 
 	scriptPath := filepath.Join(root, "split-e2e-worker.sh")
 	if err := os.WriteFile(scriptPath, []byte(splitWorkerScript), 0o755); err != nil {
@@ -560,7 +610,7 @@ func newSplitE2ECity(t *testing.T, bdPath, doltPath string, bornSplit bool, preB
 		}
 		t.Logf("gc init hit the dolt identity probe timeout; gc start completes it:\n%s", out)
 	}
-	c := &splitE2ECity{t: t, env: env, city: city, root: root, dir: dir, preEnv: preEnv, standalone: preBin != ""}
+	c := &splitE2ECity{t: t, env: env, city: city, root: root, dir: dir, preEnv: preEnv, standalone: preBin != "", upstream: upstream, doltPath: doltPath}
 	t.Cleanup(c.stopStandaloneController)
 	c.reduceToScriptedWorker(scriptPath, bornSplit)
 	if err := os.WriteFile(c.path("formulas", splitFormulaName+".toml"), []byte(splitFormulaTOML), 0o644); err != nil {
@@ -648,6 +698,95 @@ func (c *splitE2ECity) handOver() {
 	c.city.Env = c.env
 	c.preEnv = c.env
 	c.standalone = false
+}
+
+// splitSchemaConsentCommand is the command a boot refused for an older
+// work-store schema must name.
+const splitSchemaConsentCommand = "bd migrate schema"
+
+// upgradeWorkStoreSchema is the operator's bd upgrade after the hand-over. A
+// boot of the un-upgraded city must leave the work store's schema as it is:
+// gc migrates a database only while bootstrapping it, never on a later start.
+// Then `bd migrate schema` with the bd under test upgrades it, the explicit
+// consent bd and gc ask for. When that changed the schema, the bd under test
+// was ahead of the rc1 phase's bd, so the refused boot must have named it.
+func (c *splitE2ECity) upgradeWorkStoreSchema(bdPath string) {
+	c.t.Helper()
+	before := c.workStoreSchema()
+	out, bootErr := c.tryStart()
+	if stopOut, err := c.city.GC("stop", c.dir); err != nil {
+		c.t.Logf("gc stop after the un-upgraded boot: %v\n%s", err, stopOut)
+	}
+	if stopOut, err := helpers.RunGC(c.city.Env, c.root, "supervisor", "stop", "--wait"); err != nil {
+		c.t.Logf("gc supervisor stop after the un-upgraded boot: %v\n%s", err, stopOut)
+	}
+	if got := c.workStoreSchema(); got != before {
+		c.t.Fatalf("booting the un-upgraded city moved the work store's schema from v%d to v%d without consent:\n%s", before, got, out)
+	}
+	c.migrateWorkStoreSchema(bdPath)
+	after := c.workStoreSchema()
+	if after == before {
+		c.t.Logf("the work store's schema v%d is the bd under test's; no upgrade was needed", before)
+		return
+	}
+	if bootErr == nil {
+		c.t.Fatalf("gc start served a work store at schema v%d, behind the bd under test's v%d; want a refusal naming %q\n%s", before, after, splitSchemaConsentCommand, out)
+	}
+	if !strings.Contains(out, splitSchemaConsentCommand) {
+		c.t.Fatalf("gc start refused a work store at schema v%d, behind the bd under test's v%d, without naming %q:\n%s", before, after, splitSchemaConsentCommand, out)
+	}
+	c.t.Logf("the work store moved from schema v%d to v%d; the boot before it refused naming %q", before, after, splitSchemaConsentCommand)
+}
+
+// workStoreSchema is the work store's main-lane schema version, read on the
+// test's Dolt server with the dolt client, which no schema gate stands in
+// front of.
+func (c *splitE2ECity) workStoreSchema() int {
+	c.t.Helper()
+	cmd := helpers.ToolCommand(c.t, c.doltPath, "--host", c.upstream.Host, "--port", c.upstream.Port,
+		"--user", "root", "--password", "", "--no-tls", "--use-db", c.upstream.Database,
+		"sql", "-r", "csv", "-q", "SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations")
+	cmd.Dir = c.root
+	cmd.Env = c.env.ToolList()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		c.t.Fatalf("reading the work store's schema version: %v\n%s", err, out)
+	}
+	lines := strings.Fields(strings.TrimSpace(string(out)))
+	if len(lines) == 0 {
+		c.t.Fatal("reading the work store's schema version: the dolt client printed nothing")
+	}
+	v, err := strconv.Atoi(lines[len(lines)-1])
+	if err != nil {
+		c.t.Fatalf("reading the work store's schema version: %q is not a version: %v", out, err)
+	}
+	return v
+}
+
+// sameBinary reports whether a and b name one file, however each is spelled.
+func sameBinary(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+// migrateWorkStoreSchema runs `bd migrate schema` with the bd under test in
+// the city's work store, the explicit consent that bd and gc ask for before a
+// database at an older schema is migrated (production runbook: migrate with
+// the new bd, then start the city on it).
+func (c *splitE2ECity) migrateWorkStoreSchema(bdPath string) {
+	c.t.Helper()
+	cmd := helpers.ToolCommand(c.t, bdPath, "migrate", "schema")
+	cmd.Dir = c.dir
+	cmd.Env = c.env.Clone().With("BEADS_DIR", filepath.Join(c.dir, ".beads")).ToolList()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		c.t.Fatalf("%s migrate schema in %s: %v\n%s", bdPath, c.dir, err, out)
+	}
+	c.t.Logf("%s migrate schema:\n%s", bdPath, out)
 }
 
 // splitLegacyDoltPort is the host's shared Dolt default, which no acceptance
