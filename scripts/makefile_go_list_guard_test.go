@@ -20,6 +20,10 @@ func TestMakeDryRunPackageListsAreNonEmpty(t *testing.T) {
 		t.Fatalf("look up go: %v", err)
 	}
 	const pkg = "github.com/gastownhall/gascity/internal/fsys"
+	// workladder is in the Linux cover sweep but not the Mac one
+	// (ga-05vt3.67): its property sims outrun the Mac sweep's timeout and it
+	// is standard library only, so darwin adds no coverage.
+	const workladder = "github.com/gastownhall/gascity/internal/workladder"
 
 	for _, target := range []string{"test-mac", "test-cover-noncmdgc"} {
 		t.Run(target, func(t *testing.T) {
@@ -27,6 +31,7 @@ func TestMakeDryRunPackageListsAreNonEmpty(t *testing.T) {
 			writeExecutable(t, filepath.Join(binDir, "go"), "#!/usr/bin/env sh\n"+
 				"if [ \"$1\" = \"list\" ]; then\n"+
 				"  echo "+pkg+"\n"+
+				"  echo "+workladder+"\n"+
 				"  exit 0\n"+
 				"fi\n"+
 				"exec \""+realGo+"\" \"$@\"\n")
@@ -42,6 +47,9 @@ func TestMakeDryRunPackageListsAreNonEmpty(t *testing.T) {
 			}
 			if !strings.Contains(string(out), pkg) {
 				t.Fatalf("make -n %s produced an empty package list:\n%s", target, out)
+			}
+			if wantWorkladder := target != "test-mac"; strings.Contains(string(out), workladder) != wantWorkladder {
+				t.Fatalf("make -n %s lists %s = %t, want %t:\n%s", target, workladder, !wantWorkladder, wantWorkladder, out)
 			}
 		})
 	}
