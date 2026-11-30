@@ -182,10 +182,9 @@ func TestSetsidDoesNotPreventOrphanSelection(t *testing.T) {
 	// called setsid(2) or exec'd into CMD at the moment `$!` is available,
 	// so a single read of /proc/<pid>/stat can observe the child still in
 	// the parent's original session. The test waits for the facts instead
-	// of a fixed time (a trailing `sleep 0.2` here once failed in CI under
-	// load): waitSessionLeader for the detachment, then waitForExecedSleep
-	// for the target and the second decoy to finish exec'ing sleep, so the
-	// scan never meets either mid-execve.
+	// of a fixed time: waitSessionLeader for the detachment, then
+	// waitForExecedSleep for the target and the second decoy to finish
+	// exec'ing sleep, so the scan never meets either mid-execve.
 	launcher := exec.Command("sh", "-c",
 		"setsid sleep 300 >/dev/null 2>&1 & echo $!; "+
 			"sleep 300 >/dev/null 2>&1 & echo $!")
@@ -256,7 +255,7 @@ func waitSessionLeader(t *testing.T, pid int, bound time.Duration) int {
 		select {
 		case <-tick.C:
 		case <-deadline:
-			return procStatField(t, pid, 3)
+			return last
 		}
 	}
 }
