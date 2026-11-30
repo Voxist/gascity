@@ -9,9 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gastownhall/gascity/internal/runtime/runtimecontract/reference"
 )
 
 // This file drives gc-session-screen against a fake screen and ps, so its
@@ -1117,5 +1120,59 @@ echo 4194998 >> %q
 	}
 	if out, _ := f.run("", "inventory"); !strings.Contains(out, `{"name":"mc-x","state":"dead","object":{"id":"4194999"`) {
 		t.Fatalf("next inventory = %q, want mc-x listed dead with its object", out)
+	}
+}
+
+// TestExclusiveRefusesCallsThatDoNotOverlapInTime starts the concurrency
+// mutant's calls further apart than any fixed hold would cover (1.5s each)
+// and requires the lock to refuse all but the first: the concurrency
+// probes' mutants must fail however the calls' starts are spread. It is
+// declared last in the package so that it moves no other test to another
+// Bazel shard (BUILD.bazel: rules_go shards by declaration order).
+func TestExclusiveRefusesCallsThatDoNotOverlapInTime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("staggers calls 1.5s apart")
+	}
+	state := t.TempDir()
+	bodies := reference.Bodies()
+	bodies["is-running"] = exclusive(bodies["is-running"], false)
+	path := writeScript(t, state, bodies)
+	type call struct {
+		err    error
+		stderr string
+	}
+	calls := make(chan call, concurrentSessions)
+	for i := range concurrentSessions {
+		name := "s" + strconv.Itoa(i)
+		// is-running waits for the batch only for a session that exists.
+		if err := os.MkdirAll(filepath.Join(state, "city", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if i > 0 {
+			time.Sleep(1500 * time.Millisecond)
+		}
+		go func() {
+			cmd := exec.Command(path, "is-running", name)
+			cmd.Env = append(os.Environ(), "GC_EXEC_CITY_PATH=")
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			calls <- call{err, stderr.String()}
+		}()
+	}
+	served, refused := 0, 0
+	for range concurrentSessions {
+		c := <-calls
+		switch {
+		case c.err == nil:
+			served++
+		case strings.Contains(c.stderr, "busy"):
+			refused++
+		default:
+			t.Errorf("call failed without a refusal: %v, stderr %q", c.err, c.stderr)
+		}
+	}
+	if served != 1 || refused != concurrentSessions-1 {
+		t.Fatalf("staggered calls: %d served, %d refused; want 1 served, %d refused: the lock holder released before the later calls arrived", served, refused, concurrentSessions-1)
 	}
 }
