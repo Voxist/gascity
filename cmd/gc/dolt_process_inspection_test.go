@@ -98,19 +98,27 @@ func TestProcessCWDFromLsofParsesNameRecord(t *testing.T) {
 // darwin ownership check reads a missing cwd as "not ours" and stop then
 // clears the state of a live server.
 func TestProcessCWDFromLsofTellsNoMatchFromNoAnswer(t *testing.T) {
+	// goneOrForeignPID is a pid this test can never signal: far above any
+	// pid_max, so lsof's "no match" for it is a checked answer.
+	const goneOrForeignPID = 99999999
 	cases := []struct {
 		name      string
 		script    string
+		pid       int
+		timeout   time.Duration
 		wantErr   bool
 		wantFound bool
 		wantCWD   string
 	}{
-		{name: "no match", script: "exit 1\n"},
-		{name: "formatted cwd", script: "printf 'p123\\nfcwd\\nn/tmp/city/.beads/dolt\\n'\n", wantFound: true, wantCWD: "/tmp/city/.beads/dolt"},
-		{name: "deadline", script: "exec sleep 10\n", wantErr: true},
-		{name: "error on stderr", script: "echo 'lsof: cannot read kernel memory' >&2; exit 1\n", wantErr: true},
-		{name: "killed by a signal", script: "kill -9 $$\n", wantErr: true},
-		{name: "no cwd record", script: "exit 0\n", wantErr: true},
+		{name: "no match for a pid this user cannot signal", script: "exit 1\n", pid: goneOrForeignPID},
+		{name: "no match for a live pid this user can signal", script: "exit 1\n", pid: os.Getpid(), wantErr: true},
+		{name: "formatted cwd", script: "printf 'p123\\nfcwd\\nn/tmp/city/.beads/dolt\\n'\n", pid: goneOrForeignPID, wantFound: true, wantCWD: "/tmp/city/.beads/dolt"},
+		{name: "darwin in-band read error", script: "printf 'p123\\nfcwd\\nncwd info error: Operation not permitted\\n'\n", pid: goneOrForeignPID, wantErr: true},
+		{name: "linux in-band read error", script: "printf 'p123\\nfcwd\\nn/proc/123/cwd (readlink: Permission denied)\\n'\n", pid: goneOrForeignPID, wantErr: true},
+		{name: "deadline", script: "exec sleep 10\n", pid: goneOrForeignPID, timeout: 200 * time.Millisecond, wantErr: true},
+		{name: "error on stderr", script: "echo 'lsof: cannot read kernel memory' >&2; exit 1\n", pid: goneOrForeignPID, wantErr: true},
+		{name: "killed by a signal", script: "kill -9 $$\n", pid: goneOrForeignPID, wantErr: true},
+		{name: "no cwd record", script: "exit 0\n", pid: goneOrForeignPID, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,9 +128,16 @@ func TestProcessCWDFromLsofTellsNoMatchFromNoAnswer(t *testing.T) {
 			}
 			t.Setenv("PATH", strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)))
 
+			// Only the deadline case runs under a short deadline; the others
+			// get the production budget, so a slow fork on a loaded host is
+			// not mistaken for the answer under test.
+			timeout := tc.timeout
+			if timeout == 0 {
+				timeout = processCWDLsofTimeout
+			}
 			start := time.Now()
-			cwd, found, err := processCWDFromLsofWithTimeout(200*time.Millisecond, 123)
-			if elapsed := time.Since(start); elapsed > 5*time.Second {
+			cwd, found, err := processCWDFromLsofWithTimeout(timeout, tc.pid)
+			if elapsed := time.Since(start); tc.timeout > 0 && elapsed > 5*time.Second {
 				t.Fatalf("processCWDFromLsofWithTimeout took %s; the deadline did not bound it", elapsed)
 			}
 			if (err != nil) != tc.wantErr {
@@ -139,7 +154,7 @@ func TestProcessCWDFromLsofTellsNoMatchFromNoAnswer(t *testing.T) {
 
 	t.Run("lsof missing", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
-		if _, found, err := processCWDFromLsofWithTimeout(200*time.Millisecond, 123); err == nil || found {
+		if _, found, err := processCWDFromLsofWithTimeout(processCWDLsofTimeout, goneOrForeignPID); err == nil || found {
 			t.Fatalf("processCWDFromLsofWithTimeout without lsof = found %t, err %v; want an error", found, err)
 		}
 	})

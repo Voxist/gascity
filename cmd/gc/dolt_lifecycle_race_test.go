@@ -295,8 +295,26 @@ func TestManagedDoltProcessControllableGatesForcedStopByOwnership(t *testing.T) 
 	dataDir := filepath.Join(city, ".beads", "dolt")
 
 	// Owned: cwd is the managed data dir, so the ownership inspection
-	// (processCWDMatches) attributes it to our server.
+	// (processCWDMatchesForOwnership) attributes it to our server.
 	owned := startSigtermIgnoringProcess(t, dataDir)
+	// Unowned: a live process whose cwd is unrelated to the data dir stands in
+	// for the stranger that reused the PID after our server exited; the forced
+	// kill must skip it.
+	unownedDir := t.TempDir()
+	unowned := startSigtermIgnoringProcess(t, unownedDir)
+	// The case under test is the gate's decision from each cwd, so the cwds
+	// are reported directly rather than through a darwin lsof that a loaded
+	// host can starve past its deadline, which leaves ownership undecided.
+	stubProcessCWD(t, func(pid int) (string, bool, error) {
+		switch pid {
+		case owned:
+			return dataDir, true, nil
+		case unowned:
+			return unownedDir, true, nil
+		}
+		return processCWD(pid)
+	})
+
 	ownedControllable, err := managedDoltProcessControllable(owned, layout)
 	if err != nil {
 		t.Fatalf("ownership inspection for pid %d: %v", owned, err)
@@ -305,11 +323,6 @@ func TestManagedDoltProcessControllableGatesForcedStopByOwnership(t *testing.T) 
 		t.Fatalf("owned managed dolt process pid %d reported not controllable; a genuine forced stop would be skipped", owned)
 	}
 
-	// Unowned: a live process whose cwd is unrelated to the data dir stands in
-	// for the stranger that reused the PID after our server exited; the forced
-	// kill must skip it.
-	unownedDir := t.TempDir()
-	unowned := startSigtermIgnoringProcess(t, unownedDir)
 	unownedControllable, err := managedDoltProcessControllable(unowned, layout)
 	if err != nil {
 		t.Fatalf("ownership inspection for pid %d: %v", unowned, err)
@@ -361,10 +374,9 @@ func TestManagedDoltOwnershipUndecidedWhenLiveCWDUnreadable(t *testing.T) {
 	if err := syscall.Kill(dead, syscall.SIGKILL); err != nil {
 		t.Fatalf("kill pid %d: %v", dead, err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); pidAlive(dead); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("pid %d still alive after SIGKILL", dead)
-		}
+	waitForManagedDoltProcessExit(dead, 5*time.Second, pidAlive)
+	if pidAlive(dead) {
+		t.Fatalf("pid %d still alive 5s after SIGKILL", dead)
 	}
 	if matched, err := processCWDMatchesForOwnership(dead, layout.DataDir); err != nil || matched {
 		t.Fatalf("cwd match of exited pid %d = (%t, %v), want (false, nil)", dead, matched, err)
