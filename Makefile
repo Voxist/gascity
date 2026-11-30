@@ -875,12 +875,19 @@ test-herdr-live:
 
 # MAC_UNIT_PKGS excludes cmd/gc from the Mac unit sweep; cmd/gc runs
 # sharded via the mac-cmd-gc-process CI matrix job instead.
+# It also excludes internal/workladder (ga-05vt3.67). Its property sims run
+# in one binary, the last of the sweep to finish: on the fork's macOS runners
+# it passed in about 13m and was stopped by -timeout 15m in 3 of 5 runs with
+# 2-3 sims left, and a longer timeout would push the slow runs into the job's
+# own 60m limit. The package is standard library only (its purity_test
+# enforces that), so a darwin run adds no platform coverage; its full run
+# stays on Linux in test-cover-noncmdgc-shard and Bazel's shards.
 # go list runs outside TEST_ENV/env -i here, so a toolchain mismatch (e.g. a
 # pinned setup-go version older than go.mod's directive) makes go list fail;
 # $(shell ...) swallows that non-zero exit and yields an empty string, which
 # would otherwise make go test silently run zero packages. Guard it: an empty
 # result is always a go list failure, never an intentional "test nothing".
-MAC_UNIT_PKGS = $(or $(strip $(shell go list ./... | grep -v '/cmd/gc$$')),$(error MAC_UNIT_PKGS resolved to an empty package list -- go list failed (check the Go toolchain against go.mod) or matched no packages))
+MAC_UNIT_PKGS = $(or $(strip $(shell go list ./... | grep -v -e '/cmd/gc$$' -e '/internal/workladder$$')),$(error MAC_UNIT_PKGS resolved to an empty package list -- go list failed (check the Go toolchain against go.mod) or matched no packages))
 
 ## test-mac-pkgs-guard: fail when MAC_UNIT_PKGS is empty. A failed go list
 ## expands it to nothing, and go test over no packages passes vacuously.
@@ -889,13 +896,8 @@ test-mac-pkgs-guard:
 	@test -n "$(strip $(MAC_UNIT_PKGS))" || { echo "test-mac: go list found no packages; refusing to pass over an empty sweep" >&2; exit 1; }
 
 ## test-mac: Mac unit sweep with cmd/gc excluded; cmd/gc covered by the Mac sharded job.
-##
-## -timeout is per test binary. 20m, not 15m, for the same reason as
-## test-cover-noncmdgc-shard: internal/workladder's property sims run in one
-## binary, and on the fork's macOS runners that binary took 13-15m and hit
-## 15m in 3 of 4 runs (ga-05vt3.67). The job's own limit is 60m on the fork.
 test-mac: test-mac-pkgs-guard test-fsys-darwin-compile
-	$(TEST_ENV) GC_FAST_UNIT=1 scripts/go-test-observable test-mac -- -p=4 -count=1 -timeout 20m $(MAC_UNIT_PKGS)
+	$(TEST_ENV) GC_FAST_UNIT=1 scripts/go-test-observable test-mac -- -p=4 -count=1 -timeout 15m $(MAC_UNIT_PKGS)
 
 ## test-coarse-clock: creation-order suites under a millisecond MemStore clock.
 ## The gc_coarse_clock tag reproduces on Linux the same-tick creates macOS's
