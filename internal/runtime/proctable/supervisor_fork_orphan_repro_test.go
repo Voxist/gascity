@@ -227,18 +227,26 @@ func TestSetsidDoesNotPreventOrphanSelection(t *testing.T) {
 		"selected as an orphan kill target; setsid does not close this hole", pid, sid)
 }
 
-// waitSessionLeader polls pid's session id (/proc/<pid>/stat field 3)
-// until pid leads its own session or timeout passes, and returns the last
-// session id it read.
-func waitSessionLeader(t *testing.T, pid int, timeout time.Duration) int {
+// waitSessionLeader waits for pid to lead its own session (/proc/<pid>/stat
+// field 3 equal to pid) and returns the last session id it read, so the
+// caller's assertion fails with the last observed state. setsid(2) in a
+// backgrounded child is a black-box kernel boundary: nothing signals that the
+// child has detached. This helper is the one owner of waiting on it, with a
+// ticker and a bound rather than a fixed sleep.
+func waitSessionLeader(t *testing.T, pid int, bound time.Duration) int {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(bound)
 	for {
-		sid := procStatField(t, pid, 3)
-		if sid == pid || time.Now().After(deadline) {
+		if sid := procStatField(t, pid, 3); sid == pid {
 			return sid
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-tick.C:
+		case <-deadline:
+			return procStatField(t, pid, 3)
+		}
 	}
 }
 
