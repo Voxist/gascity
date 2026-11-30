@@ -6,8 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/runtime"
 	sessionexec "github.com/gastownhall/gascity/internal/runtime/exec"
@@ -640,11 +642,59 @@ func TestDeclaredProvisionExit2Fails(t *testing.T) {
 	}
 }
 
-// exclusive is body behind a script-wide lock it refuses to wait for,
-// held a second so concurrent calls overlap: an op that fails instead of
-// serving distinct names at once, the concurrency group's mutant.
+// TestExclusiveRefusesCallsThatDoNotOverlapInTime starts the concurrency
+// mutant's calls further apart than any fixed hold would cover (1.5s each)
+// and requires the lock to refuse all but the first: the concurrency
+// probes' mutants must fail however the calls' starts are spread.
+func TestExclusiveRefusesCallsThatDoNotOverlapInTime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("staggers calls 1.5s apart")
+	}
+	bodies := reference.Bodies()
+	bodies["is-running"] = exclusive(bodies["is-running"])
+	path := writeScript(t, t.TempDir(), bodies)
+	errs := make(chan error, concurrentSessions)
+	for i := range concurrentSessions {
+		if i > 0 {
+			time.Sleep(1500 * time.Millisecond)
+		}
+		go func() {
+			errs <- exec.Command(path, "is-running", "s"+strconv.Itoa(i)).Run()
+		}()
+	}
+	refused := 0
+	for range concurrentSessions {
+		if err := <-errs; err != nil {
+			refused++
+		}
+	}
+	if want := concurrentSessions - 1; refused != want {
+		t.Fatalf("%d of %d staggered calls refused, want %d: the lock holder released before the later calls arrived", refused, concurrentSessions, want)
+	}
+}
+
+// exclusive is body behind a script-wide lock it refuses to wait for: an
+// op that fails instead of serving distinct names at once, the concurrency
+// group's mutant.
+//
+// The caller that takes the lock holds it until concurrentSessions callers
+// of the op have arrived, counting itself and every earlier one, or 10s
+// pass. Every caller marks its arrival only after its own lock attempt, so
+// each arrival the holder waits for was a caller the held lock refused. A
+// concurrent probe therefore always meets a refusal, however the scheduler
+// spreads the starts of its calls. A fixed hold could not promise that: on
+// a loaded host the calls could start further apart than the hold, never
+// overlap, and the mutant passed. The 10s bound is only ever reached by a
+// call made alone, such as a present-check before the concurrent batch;
+// the 30s op timeout leaves room for it. The count runs in a function so
+// the body keeps the script's positional parameters.
 func exclusive(body string) string {
-	return `mkdir "$S/excl" 2>/dev/null || { echo "busy" >&2; exit 1; }; trap 'rmdir "$S/excl"' EXIT; sleep 1; ` + body
+	return `excl_seen() { [ -e "$1" ] || { echo 0; return; }; echo $#; }; ` +
+		`if mkdir "$S/excl" 2>/dev/null; then mktemp "$S/excl.seen.XXXXXX" >/dev/null; ` +
+		`else mktemp "$S/excl.seen.XXXXXX" >/dev/null; echo "busy" >&2; exit 1; fi; ` +
+		`trap 'rmdir "$S/excl"' EXIT; ` +
+		`excl_i=0; while [ "$(excl_seen "$S"/excl.seen.*)" -lt ` + strconv.Itoa(concurrentSessions) + ` ] && [ "$excl_i" -lt 100 ]; do sleep 0.1; excl_i=$((excl_i + 1)); done; ` +
+		body
 }
 
 func resultFor(t *testing.T, report Report, code Code) Result {
