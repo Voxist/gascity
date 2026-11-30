@@ -82,13 +82,67 @@ func TestProcessCWDFromLsofParsesNameRecord(t *testing.T) {
 	}
 	t.Setenv("PATH", strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)))
 
-	cwd, ok := processCWDFromLsof(123)
-	if !ok {
-		t.Fatal("processCWDFromLsof did not find cwd")
+	cwd, ok, err := processCWDFromLsof(123)
+	if err != nil || !ok {
+		t.Fatalf("processCWDFromLsof did not find cwd: found=%t err=%v", ok, err)
 	}
 	if !samePath(cwd, "/var/folders/example/.beads/dolt") {
 		t.Fatalf("processCWDFromLsof = %q, want path equivalent to /var/folders/example/.beads/dolt", cwd)
 	}
+}
+
+// TestProcessCWDFromLsofTellsNoMatchFromNoAnswer pins ga-05vt3.64: only lsof's
+// own "no match" exit is a checked answer that pid has no cwd to report.
+// Every way lsof can fail to answer (deadline, a real error, a signal, output
+// with no cwd record, no lsof at all) must come back as an error, because the
+// darwin ownership check reads a missing cwd as "not ours" and stop then
+// clears the state of a live server.
+func TestProcessCWDFromLsofTellsNoMatchFromNoAnswer(t *testing.T) {
+	cases := []struct {
+		name      string
+		script    string
+		wantErr   bool
+		wantFound bool
+		wantCWD   string
+	}{
+		{name: "no match", script: "exit 1\n"},
+		{name: "formatted cwd", script: "printf 'p123\\nfcwd\\nn/tmp/city/.beads/dolt\\n'\n", wantFound: true, wantCWD: "/tmp/city/.beads/dolt"},
+		{name: "deadline", script: "exec sleep 10\n", wantErr: true},
+		{name: "error on stderr", script: "echo 'lsof: cannot read kernel memory' >&2; exit 1\n", wantErr: true},
+		{name: "killed by a signal", script: "kill -9 $$\n", wantErr: true},
+		{name: "no cwd record", script: "exit 0\n", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			binDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(binDir, "lsof"), []byte("#!/bin/sh\n"+tc.script), 0o755); err != nil {
+				t.Fatalf("WriteFile(lsof): %v", err)
+			}
+			t.Setenv("PATH", strings.Join([]string{binDir, os.Getenv("PATH")}, string(os.PathListSeparator)))
+
+			start := time.Now()
+			cwd, found, err := processCWDFromLsofWithTimeout(200*time.Millisecond, 123)
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Fatalf("processCWDFromLsofWithTimeout took %s; the deadline did not bound it", elapsed)
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("processCWDFromLsofWithTimeout err = %v, want error %t", err, tc.wantErr)
+			}
+			if found != tc.wantFound {
+				t.Fatalf("processCWDFromLsofWithTimeout found = %t, want %t", found, tc.wantFound)
+			}
+			if tc.wantFound && !samePath(cwd, tc.wantCWD) {
+				t.Fatalf("processCWDFromLsofWithTimeout cwd = %q, want %q", cwd, tc.wantCWD)
+			}
+		})
+	}
+
+	t.Run("lsof missing", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if _, found, err := processCWDFromLsofWithTimeout(200*time.Millisecond, 123); err == nil || found {
+			t.Fatalf("processCWDFromLsofWithTimeout without lsof = found %t, err %v; want an error", found, err)
+		}
+	})
 }
 
 func TestCWDFromPlainLsofOutput(t *testing.T) {

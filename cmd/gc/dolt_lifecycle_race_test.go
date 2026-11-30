@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -318,6 +319,100 @@ func TestManagedDoltProcessControllableGatesForcedStopByOwnership(t *testing.T) 
 	}
 }
 
+// stubProcessCWD replaces the cwd read the ownership check falls back to.
+func stubProcessCWD(t *testing.T, fn func(int) (string, bool, error)) {
+	t.Helper()
+	orig := processCWDFn
+	t.Cleanup(func() { processCWDFn = orig })
+	processCWDFn = fn
+}
+
+// TestManagedDoltOwnershipUndecidedWhenLiveCWDUnreadable pins ga-05vt3.64 at
+// the ownership check. A live process whose ownership comes down to its cwd,
+// and whose cwd cannot be read (darwin lsof starved past its deadline), is
+// undecided, not "not ours". A checked "no cwd" and an exited process stay
+// "not ours".
+func TestManagedDoltOwnershipUndecidedWhenLiveCWDUnreadable(t *testing.T) {
+	city, _ := raceTestCity(t, "")
+	layout, err := resolveManagedDoltRuntimeLayout(city)
+	if err != nil {
+		t.Fatalf("resolve layout: %v", err)
+	}
+	pid := startSigtermIgnoringProcess(t, filepath.Join(city, ".beads", "dolt"))
+
+	stubProcessCWD(t, func(int) (string, bool, error) {
+		return "", false, fmt.Errorf("lsof: %w", context.DeadlineExceeded)
+	})
+	owned, err := managedDoltProcessOwnedWithStateDir(pid, layout, "")
+	if !errors.Is(err, errManagedDoltIdentityUnavailable) {
+		t.Fatalf("ownership of live pid %d with unreadable cwd = (%t, %v), want errManagedDoltIdentityUnavailable", pid, owned, err)
+	}
+	if _, _, err := inspectManagedDoltOwnership(pid, layout); !errors.Is(err, errManagedDoltIdentityUnavailable) {
+		t.Fatalf("inspectManagedDoltOwnership of live pid %d with unreadable cwd: err = %v, want errManagedDoltIdentityUnavailable", pid, err)
+	}
+
+	stubProcessCWD(t, func(int) (string, bool, error) { return "", false, nil })
+	if owned, err := managedDoltProcessOwnedWithStateDir(pid, layout, ""); err != nil || owned {
+		t.Fatalf("ownership with a checked empty cwd = (%t, %v), want (false, nil)", owned, err)
+	}
+
+	stubProcessCWD(t, func(int) (string, bool, error) { return "", false, errors.New("lsof failed") })
+	dead := startSigtermIgnoringProcess(t, t.TempDir())
+	if err := syscall.Kill(dead, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill pid %d: %v", dead, err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); pidAlive(dead); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d still alive after SIGKILL", dead)
+		}
+	}
+	if matched, err := processCWDMatchesForOwnership(dead, layout.DataDir); err != nil || matched {
+		t.Fatalf("cwd match of exited pid %d = (%t, %v), want (false, nil)", dead, matched, err)
+	}
+}
+
+// TestStopManagedDoltRefusesToClearStateWhenCWDUnreadable is the ga-05vt3.64
+// failure end to end. On darwin the managed server's ownership comes from its
+// cwd through lsof; when that read fails, stop must refuse with the identity
+// error and leave the PID file, the runtime state and the process alone. It
+// used to report the server unowned and clear the record of a live process.
+func TestStopManagedDoltRefusesToClearStateWhenCWDUnreadable(t *testing.T) {
+	city, _ := raceTestCity(t, "[workspace]\nname = \"race-test\"\n\n[daemon]\ndolt_stop_timeout = \"0s\"\n")
+	shimLockReleaseTimeout(t, 150*time.Millisecond)
+
+	dataDir := filepath.Join(city, ".beads", "dolt")
+	pid := startSigtermIgnoringProcess(t, dataDir)
+	pidFile := os.Getenv("GC_DOLT_PID_FILE")
+	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
+		t.Fatalf("write pid file: %v", err)
+	}
+	stateFile := os.Getenv("GC_DOLT_STATE_FILE")
+	if err := writeDoltRuntimeStateFile(stateFile, doltRuntimeState{Running: true, PID: pid, DataDir: dataDir}); err != nil {
+		t.Fatalf("write runtime state: %v", err)
+	}
+	stubProcessCWD(t, func(int) (string, bool, error) {
+		return "", false, fmt.Errorf("lsof: %w", context.DeadlineExceeded)
+	})
+
+	_, err := stopManagedDoltProcessWithOptions(city, "", false)
+	if !errors.Is(err, errManagedDoltIdentityUnavailable) {
+		t.Fatalf("stop with the server's cwd unreadable = %v, want errManagedDoltIdentityUnavailable", err)
+	}
+	if _, err := os.Stat(pidFile); err != nil {
+		t.Errorf("pid file was removed despite undecided ownership: %v", err)
+	}
+	state, err := readDoltRuntimeStateFile(stateFile)
+	if err != nil {
+		t.Fatalf("read runtime state: %v", err)
+	}
+	if !state.Running || state.PID != pid {
+		t.Errorf("runtime state was cleared despite undecided ownership: %+v", state)
+	}
+	if !pidAlive(pid) {
+		t.Error("process was killed despite undecided ownership")
+	}
+}
+
 // TestStopManagedDoltRefusesToClearStateWhenOwnershipUnreadableAfterSIGTERM
 // pins that an ownership read failing after SIGTERM is not mistaken for a
 // reused PID. The process is still alive and may still be our server, so stop
@@ -337,6 +432,15 @@ func TestStopManagedDoltRefusesToClearStateWhenOwnershipUnreadableAfterSIGTERM(t
 	if err := writeDoltRuntimeStateFile(stateFile, doltRuntimeState{Running: true, PID: pid, DataDir: dataDir}); err != nil {
 		t.Fatalf("write runtime state: %v", err)
 	}
+	// The case under test is the post-SIGTERM re-check, so the first
+	// inspection must find the process owned without depending on a darwin
+	// lsof read that a loaded host can starve past its deadline.
+	stubProcessCWD(t, func(p int) (string, bool, error) {
+		if p == pid {
+			return dataDir, true, nil
+		}
+		return processCWD(p)
+	})
 
 	orig := managedDoltProcessControllableFn
 	t.Cleanup(func() { managedDoltProcessControllableFn = orig })
