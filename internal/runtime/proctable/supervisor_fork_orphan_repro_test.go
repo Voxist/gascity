@@ -178,13 +178,13 @@ func TestSetsidDoesNotPreventOrphanSelection(t *testing.T) {
 	// target below, from the same launcher.
 	ambientDecoyPID := spawnReparentedChild(t, os.Environ())
 
-	// The trailing `sleep 0.2` is load-bearing, not leftover from the old
-	// pgrep-based lookup: `setsid CMD &` backgrounds a fork of the shell
-	// that has not yet called setsid(2)/exec'd into CMD at the moment `$!`
-	// is available, so reading /proc/<pid>/stat immediately can observe the
-	// child still in the parent's original session. Confirmed empirically —
-	// removing this sleep reproduces a ~80% local failure rate with sid
-	// stuck at an ancestor session instead of the target's own pid.
+	// `setsid CMD &` backgrounds a fork of the shell that has not yet
+	// called setsid(2)/exec'd into CMD at the moment `$!` is available, so
+	// a single read of /proc/<pid>/stat can observe the child still in the
+	// parent's original session. waitSessionLeader below polls for the
+	// detachment instead of trusting a fixed wait: the launcher's trailing
+	// 0.2s alone (which also lets the second decoy start) failed in CI
+	// under load.
 	launcher := exec.Command("sh", "-c",
 		"setsid sleep 300 >/dev/null 2>&1 & echo $!; "+
 			"sleep 300 >/dev/null 2>&1 & echo $!; "+
@@ -215,9 +215,9 @@ func TestSetsidDoesNotPreventOrphanSelection(t *testing.T) {
 	// session and process group. Keeps the assertion's teeth (acceptance
 	// criterion 2): a genuinely broken setsid still fails here, on the
 	// correctly-identified target.
-	sid := procStatField(t, pid, 3)
+	sid := waitSessionLeader(t, pid, 10*time.Second)
 	if sid != pid {
-		t.Fatalf("child %d is not a session leader (sid=%d); setsid did not take effect", pid, sid)
+		t.Fatalf("child %d is not a session leader after 10s (sid=%d); setsid did not take effect", pid, sid)
 	}
 
 	if !scanFindsPID(t, sessionID, pid) {
@@ -225,6 +225,21 @@ func TestSetsidDoesNotPreventOrphanSelection(t *testing.T) {
 	}
 	t.Logf("REFUTED remedy #3: pid %d leads its own session (sid=%d) and is STILL "+
 		"selected as an orphan kill target; setsid does not close this hole", pid, sid)
+}
+
+// waitSessionLeader polls pid's session id (/proc/<pid>/stat field 3)
+// until pid leads its own session or timeout passes, and returns the last
+// session id it read.
+func waitSessionLeader(t *testing.T, pid int, timeout time.Duration) int {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		sid := procStatField(t, pid, 3)
+		if sid == pid || time.Now().After(deadline) {
+			return sid
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // procStatField returns the n-th whitespace-separated field of /proc/<pid>/stat
