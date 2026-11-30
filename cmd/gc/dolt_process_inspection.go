@@ -521,6 +521,10 @@ func usableLsofCWD(cwd string) (string, bool, error) {
 // lsofNoCWD interprets lsof's "no match" for pid. It is a checked answer for an
 // exited pid and for a process this user cannot signal (another user's), and
 // a failed read for a live process this user can signal.
+//
+// Signalable is a slightly wider set than readable: darwin lets a user signal
+// a setuid program they started, while lsof cannot read its cwd. Such a
+// process reads as undecided, which refuses rather than disowns.
 func lsofNoCWD(pid int) (string, bool, error) {
 	if pidAlive(pid) && pidSignalableBySelf(pid) {
 		return "", false, errors.New("lsof listed no cwd for a live process this user can signal")
@@ -537,6 +541,7 @@ func pidSignalableBySelf(pid int) bool {
 	if err != nil {
 		return false
 	}
+	defer func() { _ = process.Release() }()
 	return process.Signal(syscall.Signal(0)) == nil
 }
 
@@ -787,7 +792,13 @@ func inspectManagedDoltOwnership(pid int, layout managedDoltRuntimeLayout) (bool
 	for {
 		owned, err := managedDoltProcessOwnedWithStateDir(pid, layout, stateDir)
 		deleted := processHasDeletedDataInodes(pid, layout.DataDir)
-		if owned || deleted || !pidAlive(pid) || time.Now().After(deadline) {
+		alive := pidAlive(pid)
+		if err != nil && !alive {
+			// The process exited between an undecided read and this check:
+			// it is gone, and gone is not ours.
+			return false, deleted, nil
+		}
+		if owned || deleted || !alive || time.Now().After(deadline) {
 			return owned, deleted, err
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -798,9 +809,9 @@ func inspectManagedDoltOwnership(pid int, layout managedDoltRuntimeLayout) (bool
 // managed Dolt server.
 //
 // A non-nil error means the process is alive and its arguments, or the cwd
-// its ownership came down to, could not be read, so ownership is undecided. It is returned rather than folded into a false so a caller
-// about to kill the process, or about to erase the record of it, can tell the
-// two apart.
+// its ownership came down to, could not be read, so ownership is undecided.
+// It is returned rather than folded into a false so a caller about to kill
+// the process, or about to erase the record of it, can tell the two apart.
 func managedDoltProcessOwnedWithStateDir(pid int, layout managedDoltRuntimeLayout, stateDir string) (bool, error) {
 	if pid <= 0 {
 		return false, nil
@@ -953,15 +964,30 @@ var processCWDFn = processCWD
 // where /proc has no entry. found=false with a nil error is a checked answer
 // that there is no cwd to report; an error means the cwd could not be read.
 //
-// A permission error from /proc is that checked answer: Linux refuses to read
-// another user's cwd link, and another user's process is not this city's
-// managed server, which runs as the city's own user.
+// A permission error from /proc for a process this user cannot signal is that
+// checked answer: Linux refuses to read another user's cwd link, and another
+// user's process is not this city's managed server, which runs as the city's
+// own user. For a process this user can signal (one made non-dumpable, or
+// denied by a security module) it is a failed read.
+//
+// This process's own cwd is read directly: it needs no /proc or lsof read,
+// which on a loaded darwin host can take seconds or miss its deadline.
 func processCWD(pid int) (string, bool, error) {
+	if pid == os.Getpid() {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", false, err
+		}
+		return cwd, true, nil
+	}
 	cwd, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "cwd"))
 	switch {
 	case err == nil:
 		return cwd, true, nil
 	case errors.Is(err, fs.ErrPermission):
+		if pidAlive(pid) && pidSignalableBySelf(pid) {
+			return "", false, err
+		}
 		return "", false, nil
 	}
 	return processCWDFromLsof(pid)

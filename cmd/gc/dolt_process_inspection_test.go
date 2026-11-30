@@ -160,6 +160,30 @@ func TestProcessCWDFromLsofTellsNoMatchFromNoAnswer(t *testing.T) {
 	})
 }
 
+// TestProcessCWDReadsThisProcessesRealCWD checks the cwd reads against a live
+// process whose cwd is known: this test binary's own. processCWD answers for
+// its own pid directly, so the lsof reader is also run on it here; the
+// ownership tests stub the read, so this is what catches a broken lsof
+// invocation or a path-normalization slip.
+func TestProcessCWDReadsThisProcessesRealCWD(t *testing.T) {
+	want, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	cwd, found, err := processCWD(os.Getpid())
+	if err != nil || !found || !samePath(cwd, want) {
+		t.Fatalf("processCWD(self) = (%q, %t, %v), want a path equivalent to %q", cwd, found, err, want)
+	}
+
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skipf("lsof not installed: %v", err)
+	}
+	cwd, found, err = processCWDFromLsof(os.Getpid())
+	if err != nil || !found || !samePath(cwd, want) {
+		t.Fatalf("processCWDFromLsof(self) = (%q, %t, %v), want a path equivalent to %q", cwd, found, err, want)
+	}
+}
+
 func TestCWDFromPlainLsofOutput(t *testing.T) {
 	output := `COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME
 dolt      123 user  cwd    DIR   1,4       96  42 /private/tmp/gc-city/.beads/dolt
