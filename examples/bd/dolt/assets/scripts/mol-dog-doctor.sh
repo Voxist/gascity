@@ -188,12 +188,13 @@ if ! dolt_sql -q "SELECT active_branch()" >/dev/null 2>&1; then
 fi
 PROBE_END_MS=$(now_ms)
 LATENCY_MS=$((PROBE_END_MS - PROBE_START_MS))
-# now_ms reads the wall clock, which can step backwards between the two
-# readings (a VM time sync, or the two readings coming from different now_ms
-# sources). A negative difference means the probe was too fast to measure, so
-# it counts as 0: reporting it as-is would print a nonsense latency and skip a
-# threshold-0 warning.
+# now_ms reads the wall clock, which a time sync can step backwards between
+# the two readings. A negative difference says the clock moved, not how long
+# the probe took, so it counts as 0 (as commands/health/run.sh does) and the
+# step is reported on stderr: printed as-is it would be a nonsense latency,
+# and it would skip a threshold-0 warning.
 if [ "$LATENCY_MS" -lt 0 ]; then
+    echo "doctor: wall clock stepped back ${LATENCY_MS#-}ms during the probe; latency counted as 0" >&2
     LATENCY_MS=0
 fi
 LATENCY_WARN=""
