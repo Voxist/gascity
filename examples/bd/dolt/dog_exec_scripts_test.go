@@ -6550,7 +6550,7 @@ exit 0
 	}
 	gcLog, err := os.ReadFile(gcLogPath)
 	if err != nil {
-		t.Fatalf("read gc log: %v", err)
+		t.Fatalf("read gc log: %v\nSCRIPT OUT:\n%s", err, out)
 	}
 	if !strings.Contains(string(gcLog), "Dolt health advisory") {
 		t.Fatalf("advisory mail did not fire; latency-WARN should have triggered, log:\n%s", gcLog)
@@ -6625,13 +6625,53 @@ func TestDoctorScriptAdvisorySweepPrecedesFreshSend(t *testing.T) {
 	sweepAt := strings.Index(gcLog, dogAdvisorySweepInvocation)
 	sendAt := strings.Index(gcLog, "mail send human -s Dolt health advisory [MEDIUM]")
 	if sweepAt < 0 {
-		t.Fatalf("advisory send did not sweep superseded advisories, log:\n%s", gcLog)
+		t.Fatalf("advisory send did not sweep superseded advisories, log:\n%s\nSCRIPT OUT:\n%s", gcLog, out)
 	}
 	if sendAt < 0 {
 		t.Fatalf("advisory mail did not fire; latency-WARN should have triggered, log:\n%s", gcLog)
 	}
 	if sweepAt > sendAt {
 		t.Fatalf("sweep must precede the fresh send (or it would archive the new advisory), log:\n%s", gcLog)
+	}
+}
+
+// TestDoctorScriptClockStepBackStillWarnsAtZeroThreshold pins that a wall
+// clock stepping backwards between the probe's two now_ms readings counts as
+// a 0ms probe, not a negative one. A negative latency failed the
+// threshold-0 check, so the advisory never fired and the fake gc was never
+// called: the shape of the CI-only failures of the two advisory tests above.
+func TestDoctorScriptClockStepBackStillWarnsAtZeroThreshold(t *testing.T) {
+	cityPath := t.TempDir()
+	dataDir := filepath.Join(cityPath, "dolt-data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+
+	binDir := t.TempDir()
+	gcLogPath := writeDogFakeGC(t, binDir)
+	writeDogHealthyFakeDolt(t, binDir)
+	// The first millisecond reading is 100ms later than every one after it.
+	// Any other date call goes to the real date.
+	countPath := filepath.Join(binDir, "date-ms-calls")
+	writeExecutable(t, filepath.Join(binDir, "date"), fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "+%%s%%3N" ]; then
+  if [ -f %[1]s ]; then
+    echo 1700000000400
+  else
+    : > %[1]s
+    echo 1700000000500
+  fi
+  exit 0
+fi
+exec /bin/date "$@"
+`, shellQuote(countPath)))
+
+	out := runDogScript(t, "mol-dog-doctor.sh", binDir, cityPath, dataDir, "GC_DOCTOR_LATENCY_WARN_S=0")
+	if !strings.Contains(out, "latency: 0ms") {
+		t.Fatalf("a clock stepping back must read as a 0ms probe, output:\n%s", out)
+	}
+	if gcLog := readDogGCLog(t, gcLogPath); !strings.Contains(gcLog, "mail send human -s Dolt health advisory [MEDIUM]") {
+		t.Fatalf("a 0ms probe must still meet a 0ms threshold and send the advisory, log:\n%s\nscript output:\n%s", gcLog, out)
 	}
 }
 

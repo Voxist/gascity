@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -1184,9 +1185,18 @@ func writeRuntimeStateFileForScript(t *testing.T, cityPath string, filename stri
 	}
 }
 
+// writeExecutable writes a script the test then runs, holding
+// syscall.ForkLock for reading while the file is open for writing. A fork
+// takes that lock for writing, so no child forked by another goroutine can
+// inherit the write descriptor: on Linux such a child, until it reaches its
+// own exec, would make running the script fail with ETXTBSY
+// (golang/go#22315), which a script calling it as `cmd || true` swallows.
 func writeExecutable(t *testing.T, path, contents string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(contents), 0o755); err != nil {
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(contents), 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatalf("WriteFile(%s): %v", path, err)
 	}
 }
