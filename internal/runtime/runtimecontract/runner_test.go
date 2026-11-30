@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -290,11 +291,11 @@ func TestEveryRequirementIsGated(t *testing.T) {
 		{ReqProcessFalseAfterStop, edit("process-alive", `if [ ! -d "$box" ]; then echo false;`, `if [ ! -d "$box" ]; then echo true;`), "a stopped session reads alive"},
 		{ReqProcessFalseAfterStop, edit("process-alive", `if [ ! -d "$box" ]; then echo false;`, `if [ ! -d "$box" ]; then :;`), "a stopped session answers empty, which gc reads as alive"},
 
-		{ReqConcurrencyStart, set("start", exclusive(g["start"])), "start refuses while another start runs"},
-		{ReqConcurrencyStop, set("stop", exclusive(g["stop"])), "stop refuses while another stop runs"},
-		{ReqConcurrencyIsRunning, set("is-running", exclusive(g["is-running"])), "is-running refuses while another runs"},
-		{ReqConcurrencyProcessAlive, set("process-alive", exclusive(g["process-alive"])), "process-alive refuses while another runs"},
-		{ReqConcurrencyListRunning, set("list-running", exclusive(g["list-running"])), "list-running refuses while another runs"},
+		{ReqConcurrencyStart, set("start", exclusive(g["start"], true)), "start refuses while another start runs"},
+		{ReqConcurrencyStop, set("stop", exclusive(g["stop"], false)), "stop refuses while another stop runs"},
+		{ReqConcurrencyIsRunning, set("is-running", exclusive(g["is-running"], false)), "is-running refuses while another runs"},
+		{ReqConcurrencyProcessAlive, set("process-alive", exclusive(g["process-alive"], false)), "process-alive refuses while another runs"},
+		{ReqConcurrencyListRunning, set("list-running", exclusive(g["list-running"], false)), "list-running refuses while another runs"},
 
 		{ReqServerStopIdempotent, set("server-stop", `if [ -f "$S/server-stopped" ]; then exit 1; fi; : > "$S/server-stopped"; rm -rf "$B"`), "server-stop exits 1 the second time"},
 		{ReqServerStopIdempotent, edit("server-stop", `rm -rf "$B"`, `if [ ! -d "$B" ] || [ -z "$(ls "$B")" ]; then echo "no server running" >&2; exit 1; fi; rm -rf "$B"`), "server-stop fails when no server runs"},
@@ -640,11 +641,44 @@ func TestDeclaredProvisionExit2Fails(t *testing.T) {
 	}
 }
 
-// exclusive is body behind a script-wide lock it refuses to wait for,
-// held a second so concurrent calls overlap: an op that fails instead of
-// serving distinct names at once, the concurrency group's mutant.
-func exclusive(body string) string {
-	return `mkdir "$S/excl" 2>/dev/null || { echo "busy" >&2; exit 1; }; trap 'rmdir "$S/excl"' EXIT; sleep 1; ` + body
+// exclusive is body behind a script-wide lock it refuses to wait for: an
+// op that fails instead of serving distinct names at once, the concurrency
+// group's mutant.
+//
+// The caller that takes the lock holds it until concurrentSessions-1 other
+// callers have been refused during its hold, or 10s pass. A refused caller
+// records its refusal inside the lock directory, so the count belongs to
+// one hold and nothing earlier in the run adds to it. A concurrent probe
+// therefore meets concurrentSessions-1 refusals however the scheduler
+// spreads the starts of its calls within 10s. A fixed hold could not
+// promise that: on a loaded host the calls could start further apart than
+// the hold, never overlap, and the mutant passed.
+//
+// A holder waits only while it can still matter. Only calls that overlap
+// can be refused, and a refusal inside the probe's concurrent batch
+// already fails the requirement, so once any call of the run has been
+// refused no holder waits again: the cleanup stops after a failed
+// concurrent stop run at once. Before that, a holder waits only when its
+// session's box exists, as it does for every concurrent batch except
+// start's (whose names are fresh, so start passes always): the
+// present-checks, which ask about a name no box holds, run at once too.
+//
+// A holder killed before its EXIT trap runs leaves the lock behind, and
+// every later call is refused: that makes the mutant fail, never pass. The
+// count runs in a function so the body keeps the script's positional
+// parameters, and a sleep that rejects fractions falls back to whole
+// seconds.
+func exclusive(body string, always bool) string {
+	hold := `[ -d "$box" ]`
+	if always {
+		hold = `true`
+	}
+	return `excl_refused() { [ -e "$1" ] || { echo 0; return; }; echo $#; }; ` +
+		`if ! mkdir "$S/excl" 2>/dev/null; then : > "$S/excl.refused"; mktemp "$S/excl/refused.XXXXXX" >/dev/null 2>&1; echo "busy" >&2; exit 1; fi; ` +
+		`trap 'rm -rf "$S/excl"' EXIT; ` +
+		`if ` + hold + ` && [ ! -e "$S/excl.refused" ]; then excl_end=$(($(date +%s) + 10)); ` +
+		`while [ "$(excl_refused "$S"/excl/refused.*)" -lt ` + strconv.Itoa(concurrentSessions-1) + ` ] && [ "$(date +%s)" -lt "$excl_end" ]; do sleep 0.1 2>/dev/null || sleep 1; done; fi; ` +
+		body
 }
 
 func resultFor(t *testing.T, report Report, code Code) Result {

@@ -2880,6 +2880,16 @@ resource = "subprocess"
 calls = 1
 
 [[count]]
+path = "internal/runtime/runtimecontract/screen_script_test.go"
+resource = "fixed_sleep"
+calls = 1
+
+[[count]]
+path = "internal/runtime/runtimecontract/screen_script_test.go"
+resource = "subprocess"
+calls = 1
+
+[[count]]
 path = "internal/runtime/runtimetest/input_outcome_exec_test.go"
 resource = "subprocess"
 calls = 1
