@@ -110,7 +110,7 @@ jobs:
     name: lint (linux, golangci)
     if: ${{ github.repository != 'gastownhall/gascity' }}
     runs-on: ubuntu-latest
-    # A cold run (no lint cache) took 37 minutes on the first run.
+    # A cold run (no lint cache) takes 37 to 43 minutes.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6

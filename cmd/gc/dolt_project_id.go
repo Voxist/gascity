@@ -155,7 +155,7 @@ func openProjectIdentityEventRecorder(cityPath string, stderr io.Writer) (events
 	}
 }
 
-func ensureManagedDoltProjectIDWithRecorder(metadataPath, host, port, user, database string, cityPath string, rec events.Recorder) (managedDoltProjectIDReport, error) { //nolint:unparam // host is part of the connection target it forwards; this fork's callers all dial loopback, upstream's keep the same signature
+func ensureManagedDoltProjectIDWithRecorder(metadataPath, host, port, user, database string, cityPath string, rec events.Recorder) (managedDoltProjectIDReport, error) { //nolint:unparam // only tests call it, all with a loopback host; the signature stays as upstream has it
 	return ensureManagedDoltProjectIDAtTarget(metadataPath, contract.DoltConnectionTarget{
 		Host: host, Port: port, User: user, Database: database,
 	}, cityPath, rec)
