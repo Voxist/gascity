@@ -500,7 +500,7 @@ func TestMacRegressionTierJobsGateOnCentralizedOutputs(t *testing.T) {
 		{"mac-quality", "needs.gate.outputs.run_smoke == 'true'"},
 		{"mac-unit", "needs.gate.outputs.run_smoke == 'true'"},
 		// Also waits on the fork-only build job; TestMacCmdGCProcessShardsRunWhenTheirBinaryIsReady.
-		{"mac-cmd-gc-process", "${{ !cancelled() && needs.gate.outputs.run_cmd_gc_process == 'true' && (github.repository == 'gastownhall/gascity' || needs.mac-cmd-gc-process-build.result == 'success') }}"},
+		{"mac-cmd-gc-process", "${{ !cancelled() && needs.gate.outputs.run_cmd_gc_process == 'true' && (github.repository == 'gastownhall/gascity' || needs.mac-cmd-gc-process-build.result == 'success') }}"}, //nolint:misspell // GitHub Actions spells the status function cancelled()
 		{"mac-acceptance", "needs.gate.outputs.run_smoke == 'true'"},
 		{"mac-cover", "needs.gate.outputs.run_full == 'true'"},
 		{"mac-integration-packages", "needs.gate.outputs.run_full == 'true'"},
@@ -741,14 +741,15 @@ func (m *ciCriticalPathJobMatrix) UnmarshalYAML(node *yaml.Node) error {
 
 func TestForkVerifyRunsOnlyInForks(t *testing.T) {
 	wf := readCriticalPathWorkflow(t, "fork-verify.yml")
-	job, ok := wf.Jobs["verify"]
-	if !ok {
+	if _, ok := wf.Jobs["verify"]; !ok {
 		t.Fatal("fork-verify workflow has no verify job")
 	}
 
 	const want = "${{ github.repository != 'gastownhall/gascity' }}"
-	if strings.TrimSpace(job.If) != want {
-		t.Fatalf("fork verify job condition = %q, want %q so canonical PRs do not duplicate CI", job.If, want)
+	for name, job := range wf.Jobs {
+		if strings.TrimSpace(job.If) != want {
+			t.Errorf("fork-verify job %s condition = %q, want %q so canonical PRs do not duplicate CI", name, job.If, want)
+		}
 	}
 }
 

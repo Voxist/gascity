@@ -9,7 +9,7 @@ const sessionProviderRuntimeDefault = ""
 
 // freshScopeTransportDefault is the beads transport a fresh provider-owned
 // scope takes when nothing selects one.
-const freshScopeTransportDefault = "proxied"
+const freshScopeTransportDefault = "proxied" //nolint:unused // upstream's provider-owned init reads it; this fork's init has no reader, and the file stays as upstream has it
 
 // beadsTransportDefaultHelp is the --beads-transport help's account of the
 // default.

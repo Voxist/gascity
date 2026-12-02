@@ -121,7 +121,7 @@ func (s Section) ValidatePprofAddr() error {
 	}
 	host, port, err := net.SplitHostPort(s.PprofAddr)
 	if err != nil {
-		return fmt.Errorf("[supervisor] pprof_addr = %q: %v; want a loopback host:port such as 127.0.0.1:6061", s.PprofAddr, err)
+		return fmt.Errorf("[supervisor] pprof_addr = %q: %w; want a loopback host:port such as 127.0.0.1:6061", s.PprofAddr, err)
 	}
 	if !isLoopbackHost(host) {
 		return fmt.Errorf("[supervisor] pprof_addr = %q: host %q is not loopback; pprof is unauthenticated, so only 127.0.0.1, ::1 or localhost is allowed", s.PprofAddr, host)

@@ -436,7 +436,7 @@ func parseMinutes(t *testing.T, raw string) time.Duration {
 // Mac Tier A acceptance keeps upstream's budget upstream (25 min job, 20m
 // go test) and gets a larger one off upstream, where hosted macOS runners
 // run it in one process: the 2026-11-09 resync's added acceptance tests ran
-// past 18 minutes of go test there and the 25 min job was cancelled twice.
+// past 18 minutes of go test there and the 25 min job was canceled twice.
 // On both, go test's own timeout fires inside the job budget, with room for
 // the ~7 min setup and compile, so a hung test is named, not cut off.
 func TestMacAcceptanceBudgetsByRepository(t *testing.T) {
@@ -510,7 +510,7 @@ func processShardStepValue(t *testing.T, repo, count, name string) string {
 }
 
 // The cmd-gc process shards' go test timeout must fire, with its goroutine
-// dump, before the job is cancelled, or a hung test goes unnamed. Off
+// dump, before the job is canceled, or a hung test goes unnamed. Off
 // upstream the job gets 50 minutes and a shard spends ~6 minutes on setup and
 // a cold compile before go test starts, so its go timeout is 30m: at 40m the
 // fork's nightly lost 11 of 12 shards to the job cap with no dump
@@ -536,7 +536,7 @@ func TestMacProcessShardGoTimeoutFiresBeforeTheJobCap(t *testing.T) {
 				t.Errorf("go test timeout = %s, want %s", got, tc.want)
 			}
 			if tc.job-got < 10*time.Minute {
-				t.Errorf("go test timeout %s leaves under 10 min of the %s job for setup and compile, so the job is cancelled before go's goroutine dump", got, tc.job)
+				t.Errorf("go test timeout %s leaves under 10 min of the %s job for setup and compile, so the job is canceled before go's goroutine dump", got, tc.job)
 			}
 		})
 	}
@@ -721,7 +721,7 @@ func TestMacCmdGCProcessBuildsOnceOffUpstream(t *testing.T) {
 // The shards' if: runs them upstream as before (where the build job is
 // skipped, which alone would skip a dependent job) and, off upstream, only
 // once the build succeeded. It never revives a shard the gate routed off or a
-// cancelled run.
+// canceled run.
 func TestMacCmdGCProcessShardsRunWhenTheirBinaryIsReady(t *testing.T) {
 	shards := readCriticalPathWorkflow(t, "mac-regression.yml").Jobs["mac-cmd-gc-process"]
 	cond := strings.TrimSpace(shards.If)
@@ -734,12 +734,12 @@ func TestMacCmdGCProcessShardsRunWhenTheirBinaryIsReady(t *testing.T) {
 	}
 	cond = regexp.MustCompile(`\s+`).ReplaceAllString(cond, " ")
 	for _, tc := range []struct {
-		name, repo, route, build, cancelled string
-		want                                bool
+		name, repo, route, build, canceled string
+		want                               bool
 	}{
 		{"upstream, build skipped", "gastownhall/gascity", "true", "skipped", "false", true},
 		{"upstream, routed off", "gastownhall/gascity", "false", "skipped", "false", false},
-		{"upstream, cancelled", "gastownhall/gascity", "true", "skipped", "true", false},
+		{"upstream, canceled", "gastownhall/gascity", "true", "skipped", "true", false},
 		{"fork, build succeeded", "Voxist/gascity", "true", "success", "false", true},
 		{"fork, build failed", "Voxist/gascity", "true", "failure", "false", false},
 		{"fork, build skipped", "Voxist/gascity", "true", "skipped", "false", false},
@@ -748,7 +748,7 @@ func TestMacCmdGCProcessShardsRunWhenTheirBinaryIsReady(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			expr := cond
 			for from, to := range map[string]string{
-				"!cancelled()": map[string]string{"true": "false", "false": "true"}[tc.cancelled],
+				"!cancelled()": map[string]string{"true": "false", "false": "true"}[tc.canceled], //nolint:misspell // GitHub Actions spells the status function cancelled()
 				"needs.gate.outputs.run_cmd_gc_process == 'true'":    strconv.FormatBool(tc.route == "true"),
 				"github.repository == 'gastownhall/gascity'":         strconv.FormatBool(tc.repo == "gastownhall/gascity"),
 				"needs.mac-cmd-gc-process-build.result == 'success'": strconv.FormatBool(tc.build == "success"),
@@ -872,7 +872,7 @@ func TestMacQualityRunsOnTheLargerRunnerOffUpstream(t *testing.T) {
 // Off upstream Mac / make test gets headroom over its 50 minutes
 // (ga-05vt3.49): in dispatch 43508125363 every package passed and
 // make test-mac finished at 49m55s, then post-job cleanup crossed the cap and
-// the job reported cancelled. Upstream keeps 35.
+// the job reported canceled. Upstream keeps 35.
 func TestMacUnitCapHasHeadroomOffUpstream(t *testing.T) {
 	budget := macJobTimeoutMinutes(t, "mac-unit")
 	if got := parseMinutes(t, resolveMacRepoValue(t, budget, "gastownhall/gascity")); got != 35*time.Minute {
