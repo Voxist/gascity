@@ -10465,6 +10465,19 @@ func TestReapPhantomSessionBeads(t *testing.T) {
 			wantOpen:   1,
 		},
 		{
+			name: "keeps_asleep_with_pending_wake_request",
+			beads: []beads.Bead{
+				func() beads.Bead {
+					b := newPhantomBead("worker-1", "asleep", "", false)
+					b.Metadata["wake_request"] = "explicit"
+					return b
+				}(),
+			},
+			running:    nil,
+			wantReaped: 0,
+			wantOpen:   1,
+		},
+		{
 			name: "keeps_named_session_bead",
 			beads: []beads.Bead{
 				newPhantomBead("mayor", "asleep", "", true),

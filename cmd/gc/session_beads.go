@@ -3257,9 +3257,16 @@ func reapStaleSessionBeads(
 // real tmux session. A bead is a reapable phantom when:
 //   - state == "asleep" (visible as an idle pool slot)
 //   - last_woke_at == "" (never reached preWakeCommit, so it holds no claims)
+//   - wake_request == "" (no wake is waiting for the controller's start)
 //   - session name NOT in the runtime visible set (no live tmux session)
 //   - NOT a configured named-session bead
 //   - NOT under active drain
+//
+// An empty last_woke_at does not by itself mean the runtime never ran: an
+// operator's suspend clears it, and the operator's wake then leaves the row
+// asleep with an explicit wake request until the controller's start stamps it
+// again (ga-05vt3.50). The pending request is the controller's to consume, so
+// such a row is waiting for its start, not a phantom.
 //
 // This is NOT reapStaleSessionBeads' domain: that function targets creating
 // state; this function targets asleep state. The two are complementary.
@@ -3310,6 +3317,9 @@ func reapPhantomSessionBeads(
 			continue
 		}
 		if strings.TrimSpace(b.Metadata["last_woke_at"]) != "" {
+			continue
+		}
+		if strings.TrimSpace(b.Metadata["wake_request"]) != "" {
 			continue
 		}
 		if isNamedSessionBead(b) {
