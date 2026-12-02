@@ -98,16 +98,20 @@ jobs:
   lint-linux:
     # Linux lint for the fork. bazel.yml's nogo lanes skip themselves outside
     # gastownhall/gascity and Mac quality lints nothing (it vets darwin
-    # types), so without this job a linux-only finding, such as an unconvert
-    # on a linux-tagged file, reaches main unseen. golangci-lint with
-    # .golangci.yml mirrors nogo's linters (tools/nogo/analyzers.bzl). The
-    # repository's own nogo analyzers (runtimelease, storeclass, testrelax,
-    # v2purity, worklegs) have no golangci counterpart and still run only
-    # under Bazel (ga-05vt3.59).
+    # types), so without this job a finding only Linux types expose, such as
+    # #309's unconvert on unix.Stat_t.Mode, reaches main unseen.
+    # golangci-lint with .golangci.yml mirrors nogo's linters
+    # (tools/nogo/analyzers.bzl), over untagged files of the root module.
+    # Not covered here: the repository's own nogo analyzers (runtimelease,
+    # storeclass, testrelax, v2purity, worklegs), which have no golangci
+    # counterpart; files behind the integration and acceptance_a build tags,
+    # which nogo also lints under Bazel; and the nested tools/nogo module
+    # (ga-05vt3.59).
     name: lint (linux, golangci)
     if: ${{ github.repository != 'gastownhall/gascity' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A cold run (no lint cache) took 37 minutes on the first run.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
       - uses: ./.github/actions/setup-gascity-ubuntu
@@ -115,8 +119,25 @@ jobs:
           dolt-version: ${{ env.DOLT_VERSION }}
           bd-version: ${{ env.BD_VERSION }}
           install-claude-cli: "false"
+      # golangci-lint's analysis cache. Every run restores the newest entry;
+      # only a push to main saves one, so the cache holds results computed
+      # from main's own code and a pull request cannot plant an entry that
+      # hides a finding.
+      - name: Restore golangci-lint cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-v1-${{ runner.os }}-${{ hashFiles('.golangci.yml', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            golangci-lint-v1-${{ runner.os }}-${{ hashFiles('.golangci.yml', 'go.sum') }}-
       - name: Lint (golangci-lint, the nogo mirror)
         run: make lint-golangci
+      - name: Save golangci-lint cache
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-v1-${{ runner.os }}-${{ hashFiles('.golangci.yml', 'go.sum') }}-${{ github.sha }}
 
   unit-noncmdgc:
     name: unit (non-cmd/gc ${{ matrix.shard }} of 3)

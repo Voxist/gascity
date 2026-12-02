@@ -508,7 +508,7 @@ func TestGoTestShardWithoutTimingPreservesDirectProductContract(t *testing.T) {
 // With GO_TEST_SHARD_PROGRESS=1 a shard compiles its test binary with
 // `go test -c`, runs that binary under -test.list in the package directory for
 // discovery, and runs the product with -v, printing a timestamped marker at
-// each phase boundary: a shard cancelled at its job cap then shows which phase
+// each phase boundary: a shard canceled at its job cap then shows which phase
 // it was in (ga-05vt3.12). The product environment is unchanged, and the
 // shard's scratch directory and heartbeat do not outlive it. Bash 3.2 runs it
 // when present, as the macOS runners do.
@@ -621,7 +621,7 @@ func TestGoTestShardProgressDumpsAWedgedTestBinaryPastQuitAfter(t *testing.T) {
 		}
 	}
 	if strings.Contains(text, "no SIGQUIT arrived") {
-		t.Fatalf("the wedged binary waited out its sleep instead of being signalled:\n%s", text)
+		t.Fatalf("the wedged binary waited out its sleep instead of being signaled:\n%s", text)
 	}
 	if _, err := os.Stat(fixture.productArgsFile); !os.IsNotExist(err) {
 		t.Fatalf("a shard whose discovery failed ran the product (stat err %v)", err)
@@ -1672,13 +1672,13 @@ func TestGoTestShardPrebuiltKeepsProgressAndTheQuitDump(t *testing.T) {
 			}
 		}
 		if strings.Contains(text, "no SIGQUIT arrived") {
-			t.Fatalf("the wedged prebuilt binary was never signalled:\n%s", text)
+			t.Fatalf("the wedged prebuilt binary was never signaled:\n%s", text)
 		}
 	})
 }
 
 // A prebuilt shard refuses, before running anything, a binary it cannot run
-// and settings a binary built elsewhere cannot honour.
+// and settings a binary built elsewhere cannot honor.
 func TestGoTestShardPrebuiltRejectsAnUnusableBinary(t *testing.T) {
 	t.Parallel()
 
@@ -1687,13 +1687,13 @@ func TestGoTestShardPrebuiltRejectsAnUnusableBinary(t *testing.T) {
 		setup func(*testing.T, goTestShardFixture) []string
 		want  string
 	}{
-		{"missing", func(t *testing.T, f goTestShardFixture) []string {
+		{"missing", func(_ *testing.T, f goTestShardFixture) []string {
 			return []string{"GO_TEST_SHARD_PREBUILT=" + filepath.Join(f.tmpDir, "absent", "gc.test")}
 		}, "GO_TEST_SHARD_PREBUILT is not an executable file: "},
 		{"not executable", func(t *testing.T, f goTestShardFixture) []string {
 			return []string{"GO_TEST_SHARD_PREBUILT=" + f.prebuiltTestBinary(t, "gc.test", 0o644)}
 		}, "GO_TEST_SHARD_PREBUILT is not an executable file: "},
-		{"directory", func(t *testing.T, f goTestShardFixture) []string {
+		{"directory", func(_ *testing.T, f goTestShardFixture) []string {
 			return []string{"GO_TEST_SHARD_PREBUILT=" + f.pkgDir}
 		}, "GO_TEST_SHARD_PREBUILT is not an executable file: "},
 		{"tags", func(t *testing.T, f goTestShardFixture) []string {
