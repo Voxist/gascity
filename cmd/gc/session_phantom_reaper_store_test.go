@@ -86,59 +86,104 @@ func TestPhantomReaperCallSitesUseSessionsStore(t *testing.T) {
 	}
 }
 
-// TestReapPhantomSessionBeadsKeepsAnOperatorWokenSession is ga-05vt3.50: an
-// operator's suspend clears last_woke_at and stops the runtime, and the
-// operator's wake moves the row back to asleep with an explicit wake request
-// for the controller to start. Until that start stamps last_woke_at again the
-// row matches every other phantom fact (asleep, never-woken marker empty, no
-// runtime, not named), and a reaper pass in that window closed it: the wake
-// answered 200 and the session the operator woke was gone. The wake goes
-// through the real session store so the row is the one an operator's wake
-// writes, not a hand-built approximation.
-func TestReapPhantomSessionBeadsKeepsAnOperatorWokenSession(t *testing.T) {
+// TestReapPhantomSessionBeadsKeepsDormantAndWokenSessions drives the rows the
+// session store's own writes leave asleep with last_woke_at cleared and no
+// runtime, and requires the phantom reaper to keep each: a never-started row an
+// operator suspended and woke (its start is pending), and a row that started
+// once and then went through a reset handoff (it is dormant, not a phantom).
+// Each fixture is checked against the shape the reaper reads, so a change to
+// what those writes leave makes the test fail instead of silently passing.
+func TestReapPhantomSessionBeadsKeepsDormantAndWokenSessions(t *testing.T) {
 	t.Parallel()
-
-	store := beads.NewMemStore()
-	created, err := store.Create(beads.Bead{
-		Status: "open",
-		Type:   sessionBeadType,
-		Labels: []string{sessionBeadLabel},
-		Metadata: map[string]string{
-			"session_name": "worker-adhoc-1",
-			"state":        "suspended",
-			"sleep_reason": "user-hold",
-		},
-	})
-	if err != nil {
-		t.Fatalf("create suspended session: %v", err)
-	}
 	now := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
-	if _, err := session.NewStore(beads.SessionStore{Store: store}).WakeSession(created.ID, now, session.WakeOpts{RejectClosed: true}); err != nil {
-		t.Fatalf("WakeSession: %v", err)
+
+	newRow := func(t *testing.T, store *beads.MemStore, meta map[string]string) string {
+		t.Helper()
+		created, err := store.Create(beads.Bead{
+			Status:   "open",
+			Type:     sessionBeadType,
+			Labels:   []string{sessionBeadLabel},
+			Metadata: meta,
+		})
+		if err != nil {
+			t.Fatalf("create session row: %v", err)
+		}
+		return created.ID
 	}
-	woken, err := store.Get(created.ID)
-	if err != nil {
-		t.Fatalf("get woken session: %v", err)
-	}
-	// The fixture must be the window the reaper raced: asleep, no
-	// last_woke_at, the wake pending. If the wake stops writing that row,
-	// this test no longer exercises the race and must be re-aimed.
-	if woken.Metadata["state"] != "asleep" || woken.Metadata["last_woke_at"] != "" || woken.Metadata["wake_request"] == "" {
-		t.Fatalf("woken row = state %q last_woke_at %q wake_request %q; want asleep, empty, a pending wake",
-			woken.Metadata["state"], woken.Metadata["last_woke_at"], woken.Metadata["wake_request"])
+	expectKept := func(t *testing.T, store *beads.MemStore, id string) {
+		t.Helper()
+		row, err := store.Get(id)
+		if err != nil {
+			t.Fatalf("get row: %v", err)
+		}
+		if row.Metadata["state"] != "asleep" || row.Metadata["last_woke_at"] != "" {
+			t.Fatalf("fixture row = state %q last_woke_at %q; want asleep with last_woke_at cleared, the shape the reaper reads",
+				row.Metadata["state"], row.Metadata["last_woke_at"])
+		}
+		var stderr bytes.Buffer
+		sp := newPhantomTestProvider(nil, nil) // no runtime is up
+		clk := &clock.Fake{Time: now.Add(time.Minute)}
+		if got := reapPhantomSessionBeads(store, testSeatWork("", &config.City{}, store, nil), sp, newDrainTracker(), clk, &stderr); got != 0 {
+			t.Fatalf("reaped %d, want 0; stderr=%q", got, stderr.String())
+		}
+		after, err := store.Get(id)
+		if err != nil {
+			t.Fatalf("get row after reap: %v", err)
+		}
+		if after.Status != "open" {
+			t.Fatalf("row status = %q after the reaper pass, want open", after.Status)
+		}
 	}
 
-	var stderr bytes.Buffer
-	sp := newPhantomTestProvider(nil, nil) // the controller has not started it yet
-	clk := &clock.Fake{Time: now.Add(time.Second)}
-	if got := reapPhantomSessionBeads(store, testSeatWork("", &config.City{}, store, nil), sp, newDrainTracker(), clk, &stderr); got != 0 {
-		t.Fatalf("reaped %d, want 0: a session with a pending wake request is waiting for its start, not a phantom; stderr=%q", got, stderr.String())
-	}
-	after, err := store.Get(created.ID)
-	if err != nil {
-		t.Fatalf("get after reap: %v", err)
-	}
-	if after.Status != "open" {
-		t.Fatalf("woken session status = %q after the reaper pass, want open", after.Status)
-	}
+	t.Run("never_started_row_suspended_then_woken", func(t *testing.T) {
+		t.Parallel()
+		store := beads.NewMemStore()
+		id := newRow(t, store, map[string]string{"session_name": "worker-adhoc-1", "state": "asleep"})
+		sessions := session.NewStore(beads.SessionStore{Store: store})
+		if _, err := sessions.OperatorSuspend(id, now); err != nil {
+			t.Fatalf("OperatorSuspend: %v", err)
+		}
+		if _, err := sessions.WakeSession(id, now.Add(time.Second), session.WakeOpts{RejectClosed: true}); err != nil {
+			t.Fatalf("WakeSession: %v", err)
+		}
+		row, err := store.Get(id)
+		if err != nil {
+			t.Fatalf("get woken row: %v", err)
+		}
+		if row.Metadata["wake_request"] != string(session.WakeCauseExplicit) || row.Metadata["creation_complete_at"] != "" || row.Metadata["awake_started_at"] != "" {
+			t.Fatalf("woken row = wake_request %q creation_complete_at %q awake_started_at %q; want a pending explicit wake on a never-started row",
+				row.Metadata["wake_request"], row.Metadata["creation_complete_at"], row.Metadata["awake_started_at"])
+		}
+		expectKept(t, store, id)
+	})
+
+	t.Run("started_row_after_reset_handoff", func(t *testing.T) {
+		t.Parallel()
+		store := beads.NewMemStore()
+		id := newRow(t, store, map[string]string{
+			"session_name": "worker-adhoc-2",
+			"state":        "creating",
+			"last_woke_at": now.Format(time.RFC3339),
+		})
+		if err := store.SetMetadataBatch(id, session.ConfirmStartedPatch(now)); err != nil {
+			t.Fatalf("confirm start: %v", err)
+		}
+		// The reset handoff stops the runtime and parks the row asleep with
+		// the restart patch, which clears last_woke_at and leaves no wake
+		// request.
+		handoff := session.RestartRequestPatch("", now.Add(time.Second))
+		handoff["state"] = "asleep"
+		if err := store.SetMetadataBatch(id, handoff); err != nil {
+			t.Fatalf("reset handoff: %v", err)
+		}
+		row, err := store.Get(id)
+		if err != nil {
+			t.Fatalf("get reset row: %v", err)
+		}
+		if row.Metadata["wake_request"] != "" || row.Metadata["creation_complete_at"] == "" {
+			t.Fatalf("reset row = wake_request %q creation_complete_at %q; want no wake request on a row that started once",
+				row.Metadata["wake_request"], row.Metadata["creation_complete_at"])
+		}
+		expectKept(t, store, id)
+	})
 }
