@@ -95,6 +95,29 @@ jobs:
       - name: Vet (go vet plus the build-tag scopes)
         run: make vet-go
 
+  lint-linux:
+    # Linux lint for the fork. bazel.yml's nogo lanes skip themselves outside
+    # gastownhall/gascity and Mac quality lints nothing (it vets darwin
+    # types), so without this job a linux-only finding, such as an unconvert
+    # on a linux-tagged file, reaches main unseen. golangci-lint with
+    # .golangci.yml mirrors nogo's linters (tools/nogo/analyzers.bzl). The
+    # repository's own nogo analyzers (runtimelease, storeclass, testrelax,
+    # v2purity, worklegs) have no golangci counterpart and still run only
+    # under Bazel (ga-05vt3.59).
+    name: lint (linux, golangci)
+    if: ${{ github.repository != 'gastownhall/gascity' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: ./.github/actions/setup-gascity-ubuntu
+        with:
+          dolt-version: ${{ env.DOLT_VERSION }}
+          bd-version: ${{ env.BD_VERSION }}
+          install-claude-cli: "false"
+      - name: Lint (golangci-lint, the nogo mirror)
+        run: make lint-golangci
+
   unit-noncmdgc:
     name: unit (non-cmd/gc ${{ matrix.shard }} of 3)
     if: ${{ github.repository != 'gastownhall/gascity' }}
