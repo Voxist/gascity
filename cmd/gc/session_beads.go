@@ -3256,10 +3256,21 @@ func reapStaleSessionBeads(
 // records — sessions the controller spawned but that were never adopted by a
 // real tmux session. A bead is a reapable phantom when:
 //   - state == "asleep" (visible as an idle pool slot)
-//   - last_woke_at == "" (never reached preWakeCommit, so it holds no claims)
+//   - no start was ever confirmed: last_woke_at, creation_complete_at and
+//     awake_started_at are all empty
+//   - no explicit wake is waiting for the controller's start
+//     (wake_request != "explicit")
 //   - session name NOT in the runtime visible set (no live tmux session)
 //   - NOT a configured named-session bead
 //   - NOT under active drain
+//
+// last_woke_at alone does not say a runtime never ran: it is a wake-attempt
+// lease that an operator's suspend, a kill, a sleep and a reset handoff all
+// clear. creation_complete_at and awake_started_at are stamped by a confirmed
+// start and never cleared, so a row that carries either was adopted once and
+// is a dormant session, not a phantom. A row asleep after an operator's wake
+// carries the explicit wake request until the controller's start consumes it;
+// it is waiting for that start, also not a phantom.
 //
 // This is NOT reapStaleSessionBeads' domain: that function targets creating
 // state; this function targets asleep state. The two are complementary.
@@ -3309,7 +3320,12 @@ func reapPhantomSessionBeads(
 		if state != "asleep" {
 			continue
 		}
-		if strings.TrimSpace(b.Metadata["last_woke_at"]) != "" {
+		if strings.TrimSpace(b.Metadata["last_woke_at"]) != "" ||
+			strings.TrimSpace(b.Metadata["creation_complete_at"]) != "" ||
+			strings.TrimSpace(b.Metadata["awake_started_at"]) != "" {
+			continue
+		}
+		if strings.TrimSpace(b.Metadata["wake_request"]) == string(session.WakeCauseExplicit) {
 			continue
 		}
 		if isNamedSessionBead(b) {

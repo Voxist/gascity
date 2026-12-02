@@ -10465,6 +10465,58 @@ func TestReapPhantomSessionBeads(t *testing.T) {
 			wantOpen:   1,
 		},
 		{
+			name: "keeps_asleep_with_pending_wake_request",
+			beads: []beads.Bead{
+				func() beads.Bead {
+					b := newPhantomBead("worker-1", "asleep", "", false)
+					b.Metadata["wake_request"] = "explicit"
+					return b
+				}(),
+			},
+			running:    nil,
+			wantReaped: 0,
+			wantOpen:   1,
+		},
+		{
+			name: "reaps_never_started_with_non_explicit_wake_request",
+			beads: []beads.Bead{
+				func() beads.Bead {
+					b := newPhantomBead("worker-1", "asleep", "", false)
+					b.Metadata["wake_request"] = "stray"
+					return b
+				}(),
+			},
+			running:    nil,
+			wantReaped: 1,
+			wantOpen:   0,
+		},
+		{
+			name: "keeps_asleep_started_once_creation_complete",
+			beads: []beads.Bead{
+				func() beads.Bead {
+					b := newPhantomBead("worker-1", "asleep", "", false)
+					b.Metadata["creation_complete_at"] = "2026-01-01T00:00:00Z"
+					return b
+				}(),
+			},
+			running:    nil,
+			wantReaped: 0,
+			wantOpen:   1,
+		},
+		{
+			name: "keeps_asleep_started_once_awake_started",
+			beads: []beads.Bead{
+				func() beads.Bead {
+					b := newPhantomBead("worker-1", "asleep", "", false)
+					b.Metadata["awake_started_at"] = "2026-01-01T00:00:00.123Z"
+					return b
+				}(),
+			},
+			running:    nil,
+			wantReaped: 0,
+			wantOpen:   1,
+		},
+		{
 			name: "keeps_named_session_bead",
 			beads: []beads.Bead{
 				newPhantomBead("mayor", "asleep", "", true),
