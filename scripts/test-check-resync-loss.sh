@@ -1973,6 +1973,29 @@ else
 	rm -f "$hookH_out"
 fi
 rm -rf "$hookH_remote" "$hookH_work"
+
+echo "-- still checks a merge the remote's main dropped but this clone's tracking ref still holds --"
+read -r hookI_remote hookI_work <<<"$(hook_setup_repo poison)"
+# main is force-rewound on the remote past its merge after this clone fetched,
+# so refs/remotes/origin/main is ahead of the remote and still names the merge.
+if ! hookI_merge=$(hook_rebased_branch_setup "$hookI_work") ||
+	! git -C "$hookI_remote" update-ref refs/heads/main "${hookI_merge}^1" ||
+	[ "$(git -C "$hookI_work" rev-parse refs/remotes/origin/main)" != "$hookI_merge" ]; then
+	record_fail "hook/checks-merges-the-remote-main-dropped" "fixture setup failed"
+else
+	hookI_before=$(hook_remote_sha "$hookI_remote" "refs/heads/feature")
+	hookI_out=$(mktemp "${TMPDIR:-/tmp}/crl-hook-outI.XXXXXX")
+	(cd "$hookI_work" && GIT_TERMINAL_PROMPT=0 git push --force origin feature) >"$hookI_out" 2>&1
+	hookI_rc=$?
+	if [ "$hookI_rc" -ne 0 ] && grep -q POISON "$hookI_out" && [ "$(hook_remote_sha "$hookI_remote" "refs/heads/feature")" = "$hookI_before" ]; then
+		record_pass "hook/checks-merges-the-remote-main-dropped (rejected, remote unchanged)"
+	else
+		record_fail "hook/checks-merges-the-remote-main-dropped" "rc=$hookI_rc:"
+		sed 's/^/    /' "$hookI_out"
+	fi
+	rm -f "$hookI_out"
+fi
+rm -rf "$hookI_remote" "$hookI_work"
 rm -f "$poison_resync_script"
 
 # ---------------------------------------------------------------------------

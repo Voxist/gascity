@@ -31,9 +31,16 @@ replay_refs() {
 # own pre-push hook alive.
 "$repo_root/.githooks/lib/beads-chain.sh" pre-push "$@" < <(replay_refs)
 
-# The tip of the remote's main as this clone last saw it, if it has one; the
-# resync-loss scan below leaves out the merges it holds.
-remote_main_sha="$(git rev-parse -q --verify "refs/remotes/${1:-}/main^{commit}" 2>/dev/null || true)"
+# The remote's main as the remote reports it now; the resync-loss scan below
+# leaves out the merges it holds. Not this clone's remote-tracking ref: that
+# can be ahead of the remote (main force-rewound past a merge since the last
+# fetch) and would leave out a merge main no longer has. Empty when the remote
+# cannot be read, has no main, or its tip is not in this clone; the scan then
+# leaves out nothing.
+remote_main_sha="$(git ls-remote "${1:-}" refs/heads/main 2>/dev/null | cut -f1 || true)"
+if [ -n "$remote_main_sha" ] && ! git cat-file -e "${remote_main_sha}^{commit}" 2>/dev/null; then
+  remote_main_sha=""
+fi
 
 go_changed=0
 any_non_deletion=0
@@ -103,12 +110,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     # ref; an ordinary non-merge push finds nothing and never invokes
     # check-resync-loss.sh at all.
     #
-    # Merges the remote's main already holds are left out: they passed this
-    # gate on their way into main. A branch rebased onto main carries them in
-    # its old-tip..new-tip range, and re-checking them would fail its
-    # force-push on a resync merge it did not make (ga-05vt3.84). The scan
-    # uses this clone's remote-tracking main: a stale one leaves out fewer
-    # merges, and a push to a URL, which has none, leaves out nothing.
+    # Merges the remote's main already holds are left out: they are main's
+    # history, not this push's. A branch rebased onto main carries them in its
+    # old-tip..new-tip range, and re-checking them would fail its force-push
+    # on a resync merge it did not make (ga-05vt3.84).
     while IFS= read -r merge_sha; do
       [ -n "$merge_sha" ] || continue
       resync_loss_merges+=("$merge_sha")

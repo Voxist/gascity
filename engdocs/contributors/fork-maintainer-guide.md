@@ -173,8 +173,10 @@ and rule 4's real-suite run are all blind to this class, because deleting a
 test never fails a build — the suite passes precisely because the tests that
 would have failed are the ones that got deleted. Every resync runs
 `scripts/check-resync-loss.sh` on the merge commit before push to catch it;
-`.githooks/pre-push` invokes it on every merge commit a push introduces, so
-it is not something an operator has to remember.
+`.githooks/pre-push` invokes it on every merge commit a push introduces that
+the remote's main does not already hold (a branch rebased onto main is not
+re-checked for main's own merges), so it is not something an operator has to
+remember.
 
 Measured with the shipped gate, that merge lost **254 fork-added
 (declaration, file) pairs** — 120 of them in `linguist-generated` files
