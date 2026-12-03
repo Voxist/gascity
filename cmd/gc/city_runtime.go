@@ -2258,12 +2258,13 @@ func (cr *CityRuntime) tickReconcileExecutionCompletions(p *tickPass) bool {
 		phaseStart := time.Now()
 		completionsLane := cr.completionsLaneOf()
 		namedRoots := completionsLane.takePending()
-		emitted, warmWarnings, warmErr := cr.cs.reconcileExecutionCompletionsDelta(namedRoots)
+		emitted, warmWarnings, warmed, warmErr := cr.cs.reconcileExecutionCompletionsDelta(namedRoots)
 		// A warm failure means the pass visited nothing. The next tick that
 		// names a root retries, so the failure is logged when it is news (the
 		// first one, or a changed error) and so is its recovery, not on every
-		// tick. Only a pass that named roots warmed at all.
-		if len(namedRoots) > 0 && completionsLane.noteDeltaWarm(warmErr) {
+		// tick. Only a pass that warmed reports either: one that named no root,
+		// or had no event provider, warmed nothing and says nothing.
+		if warmed && completionsLane.noteDeltaWarm(warmErr) {
 			if warmErr != nil {
 				fmt.Fprintf(cr.stderr, "%s: completions delta: journal warm failed: %v; retrying on each tick that names a root\n", cr.logPrefix, warmErr) //nolint:errcheck // best-effort stderr
 			} else {

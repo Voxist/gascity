@@ -149,3 +149,64 @@ func TestCompletionsDeltaLogsAWarmFailureOnceAndItsRecovery(t *testing.T) {
 		t.Fatalf("two healthy ticks after a failure logged the recovery %d time(s), want 1; stderr=%q", n, stderr.String())
 	}
 }
+
+// TestCompletionsSweepWarmFailureDoesNotLogItsWarnings: an unreadable journal
+// fills both the warm warnings (the head read failed) and the warm failure. The
+// failure line covers the chunk, so the warnings are not logged next to it, as
+// the delta pass does.
+func TestCompletionsSweepWarmFailureDoesNotLogItsWarnings(t *testing.T) {
+	var stderr bytes.Buffer
+	cs := &controllerState{
+		cfg:           &config.City{Workspace: config.Workspace{Name: "test-city"}},
+		cityBeadStore: beads.NewMemStore(),
+		eventProv:     events.NewFailFake(),
+	}
+	cr := &CityRuntime{cityName: "test-city", cityPath: t.TempDir(), cfg: cs.cfg, cs: cs, logPrefix: "gc", stderr: &stderr}
+
+	result := cr.runCompletionsSweepChunk(&executionevent.CompletionBackstop{}, cr.completionsLaneOf(), backstopReasonCadence)
+	if !result.WarmFailed || len(result.WarmWarnings) == 0 {
+		t.Fatalf("result = %+v, want WarmFailed carrying a warm warning", result)
+	}
+	got := stderr.String()
+	if !strings.Contains(got, "completions sweep: journal warm failed: ") {
+		t.Fatalf("sweep logged %q, want the warm failure line", got)
+	}
+	if strings.Contains(got, "completions sweep: journal warm: ") {
+		t.Fatalf("sweep logged %q, want no warm warning beside the failure", got)
+	}
+}
+
+// TestCompletionsDeltaNoRecoveryWhenNothingWarmed: a tick that names roots but
+// has no event provider returns before warming, so it must not report a
+// recorded warm failure as recovered. A later real warm still does, once.
+func TestCompletionsDeltaNoRecoveryWhenNothingWarmed(t *testing.T) {
+	var stderr bytes.Buffer
+	cs := &controllerState{
+		cfg:           &config.City{Workspace: config.Workspace{Name: "test-city"}},
+		cityBeadStore: beads.NewMemStore(),
+		eventProv:     events.NewFailFake(),
+	}
+	cr := &CityRuntime{cityName: "test-city", cityPath: t.TempDir(), cfg: cs.cfg, cs: cs, logPrefix: "gc", stderr: &stderr}
+	tick := func() {
+		cr.completionsLaneOf().observe(events.Event{Type: events.ExecutionStepCompleted, RunID: "gcg-named"})
+		cr.tickReconcileExecutionCompletions(&tickPass{})
+	}
+
+	tick()
+	if n := strings.Count(stderr.String(), "completions delta: journal warm failed: "); n != 1 {
+		t.Fatalf("failing tick logged the warm failure %d time(s), want 1; stderr=%q", n, stderr.String())
+	}
+
+	cs.eventProv = nil
+	tick()
+	if strings.Contains(stderr.String(), "journal warm recovered") {
+		t.Fatalf("a tick that warmed nothing logged a recovery; stderr=%q", stderr.String())
+	}
+
+	cs.eventProv = events.NewFake()
+	tick()
+	tick()
+	if n := strings.Count(stderr.String(), "completions delta: journal warm recovered"); n != 1 {
+		t.Fatalf("real warm after the failure logged the recovery %d time(s), want 1; stderr=%q", n, stderr.String())
+	}
+}

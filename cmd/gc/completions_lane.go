@@ -402,9 +402,13 @@ func (cr *CityRuntime) runCompletionsSweepChunk(backstop *executionevent.Complet
 	backstop.VisitStamped = reason == backstopReasonStartup
 	result := backstop.Pass(ep, graphStores, "execution-reconcile")
 	// A skipped archive degrades the record without failing the chunk. Name it:
-	// the facts it held may be re-emitted once, and the archive needs repair.
-	for _, warning := range result.WarmWarnings {
-		fmt.Fprintf(cr.stderr, "%s: completions sweep: journal warm: %s\n", cr.logPrefix, warning) //nolint:errcheck // best-effort stderr
+	// the facts it held may be re-emitted once, and the archive needs repair. A
+	// failed warm's warnings are not logged: the failure line below covers the
+	// chunk, and the retry that succeeds reads, and warns, again.
+	if !result.WarmFailed {
+		for _, warning := range result.WarmWarnings {
+			fmt.Fprintf(cr.stderr, "%s: completions sweep: journal warm: %s\n", cr.logPrefix, warning) //nolint:errcheck // best-effort stderr
+		}
 	}
 	if result.WarmFailed {
 		// The chunk read nothing: its idempotency record could not be loaded.

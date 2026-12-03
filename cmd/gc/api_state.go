@@ -990,15 +990,19 @@ func (cs *controllerState) reconcileExecutionCompletions() {
 //
 // The returned warnings and error are the index warm's (see
 // [executionevent.CompletedFactIndex.ReconcileRoots]); the caller logs them.
-func (cs *controllerState) reconcileExecutionCompletionsDelta(rootIDs []string) (int, []string, error) {
+// warmed reports whether the index warm ran: false when no root was named or
+// the controller has no event provider, so a caller tracking warm health does
+// not read a pass that warmed nothing as a success.
+func (cs *controllerState) reconcileExecutionCompletionsDelta(rootIDs []string) (emitted int, warnings []string, warmed bool, err error) {
 	if len(rootIDs) == 0 {
-		return 0, nil, nil
+		return 0, nil, false, nil
 	}
 	ep, graphStores := cs.completionReconcileInputs(runtimePlane)
 	if ep == nil {
-		return 0, nil, nil
+		return 0, nil, false, nil
 	}
-	return cs.completionsDeltaIndex.ReconcileRoots(ep, graphStores, rootIDs, "execution-reconcile")
+	emitted, warnings, err = cs.completionsDeltaIndex.ReconcileRoots(ep, graphStores, rootIDs, "execution-reconcile")
+	return emitted, warnings, true, err
 }
 
 // completionReconcileInputs resolves the journal and the graph-store fan a
