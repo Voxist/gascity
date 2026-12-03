@@ -2258,7 +2258,12 @@ func (cr *CityRuntime) tickReconcileExecutionCompletions(p *tickPass) bool {
 		phaseStart := time.Now()
 		completionsLane := cr.completionsLaneOf()
 		namedRoots := completionsLane.takePending()
-		emitted := cr.cs.reconcileExecutionCompletionsDelta(namedRoots)
+		emitted, warmWarnings := cr.cs.reconcileExecutionCompletionsDelta(namedRoots)
+		// A skipped archive degrades the delta index's record without failing
+		// the pass. Name it, as the sweep does for its own index.
+		for _, warning := range warmWarnings {
+			fmt.Fprintf(cr.stderr, "%s: completions delta: journal warm: %s\n", cr.logPrefix, warning) //nolint:errcheck // best-effort stderr
+		}
 		completionFields := map[string]any{
 			"lane":        "delta",
 			"named_roots": len(namedRoots),

@@ -38,23 +38,33 @@ func TestCompletionsSweepLogsWhyTheWarmFailed(t *testing.T) {
 	}
 }
 
+// writeTruncatedJournalArchive writes, in dir, a canonically named rotation
+// archive whose gzip stream is cut off half-way, and returns its name.
+func writeTruncatedJournalArchive(t *testing.T, dir string) string {
+	t.Helper()
+	name := "events.jsonl.archive-20261024T194703Z-seq-1-300.gz"
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	for seq := 1; seq <= 300; seq++ {
+		if _, err := fmt.Fprintf(gz, `{"seq":%d,"type":"order.fired","ts":"2026-10-24T19:00:00Z","actor":"test","subject":"%s"}`+"\n", seq, strings.Repeat("y", 64)); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("write truncated archive: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes()[:buf.Len()/2], 0o644); err != nil {
+		t.Fatalf("write truncated archive: %v", err)
+	}
+	return name
+}
+
 // TestCompletionsSweepNamesASkippedArchive: a truncated archive no longer fails
 // the warm, so the only trace it leaves is the warning. It must reach the log,
 // or the archive is silently missing from the record.
 func TestCompletionsSweepNamesASkippedArchive(t *testing.T) {
 	dir := t.TempDir()
-	name := "events.jsonl.archive-20261024T194703Z-seq-1-300.gz"
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	for seq := 1; seq <= 300; seq++ {
-		fmt.Fprintf(gz, `{"seq":%d,"type":"order.fired","ts":"2026-10-24T19:00:00Z","actor":"test","subject":"%s"}`+"\n", seq, strings.Repeat("y", 64))
-	}
-	if err := gz.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes()[:buf.Len()/2], 0o644); err != nil {
-		t.Fatal(err)
-	}
+	name := writeTruncatedJournalArchive(t, dir)
 	journal, err := events.NewFileRecorder(filepath.Join(dir, "events.jsonl"), &bytes.Buffer{})
 	if err != nil {
 		t.Fatalf("NewFileRecorder: %v", err)
@@ -79,5 +89,32 @@ func TestCompletionsSweepNamesASkippedArchive(t *testing.T) {
 	}
 	if !strings.Contains(got, "completions sweep: reason=startup converged") {
 		t.Fatalf("sweep logged %q, want the completion line: the chunk still ran", got)
+	}
+}
+
+// TestCompletionsDeltaNamesASkippedArchive: the tick's delta pass warms its own
+// index over the same journal, so a truncated archive degrades that record
+// too. Its warning must reach the log, as the sweep's does.
+func TestCompletionsDeltaNamesASkippedArchive(t *testing.T) {
+	dir := t.TempDir()
+	name := writeTruncatedJournalArchive(t, dir)
+	journal, err := events.NewFileRecorder(filepath.Join(dir, "events.jsonl"), &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("NewFileRecorder: %v", err)
+	}
+	t.Cleanup(func() { _ = journal.Close() })
+
+	var stderr bytes.Buffer
+	cs := &controllerState{
+		cfg:           &config.City{Workspace: config.Workspace{Name: "test-city"}},
+		cityBeadStore: beads.NewMemStore(),
+		eventProv:     journal,
+	}
+	cr := &CityRuntime{cityName: "test-city", cityPath: t.TempDir(), cfg: cs.cfg, cs: cs, logPrefix: "gc", stderr: &stderr}
+	cr.completionsLaneOf().observe(events.Event{Type: events.ExecutionStepCompleted, RunID: "gcg-named"})
+
+	cr.tickReconcileExecutionCompletions(&tickPass{})
+	if got := stderr.String(); !strings.Contains(got, "completions delta: journal warm: ") || !strings.Contains(got, name) {
+		t.Fatalf("delta pass logged %q, want a warm warning naming %s", got, name)
 	}
 }

@@ -3,6 +3,7 @@ package executionevent
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,7 +25,9 @@ func writeTruncatedArchive(t *testing.T, dir string, firstSeq, lastSeq uint64) s
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	for seq := firstSeq; seq <= lastSeq; seq++ {
-		fmt.Fprintf(gz, `{"seq":%d,"type":"order.fired","ts":"2026-10-09T13:00:00Z","actor":"test","subject":"%s"}`+"\n", seq, strings.Repeat("x", 64))
+		if _, err := fmt.Fprintf(gz, `{"seq":%d,"type":"order.fired","ts":"2026-10-09T13:00:00Z","actor":"test","subject":"%s"}`+"\n", seq, strings.Repeat("x", 64)); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
 	}
 	if err := gz.Close(); err != nil {
 		t.Fatalf("gzip close: %v", err)
@@ -110,7 +113,7 @@ func TestCompletedFactIndexHighWaterIsTheReadsReach(t *testing.T) {
 	var index CompletedFactIndex
 
 	// The cold pass reads an empty journal and emits the one fact (seq 1).
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 1 {
+	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 1 {
 		t.Fatalf("cold pass emitted %d fact(s), want 1", emitted)
 	}
 	// Then the journal moves on with events that are not completion facts.
@@ -125,14 +128,14 @@ func TestCompletedFactIndexHighWaterIsTheReadsReach(t *testing.T) {
 
 	// This re-derivation reads up to the head; its newest FACT is still seq 1.
 	index.Invalidate()
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("re-derivation emitted %d duplicate fact(s)", emitted)
 	}
 
 	// So the next one must resume at the head, not at the last fact.
 	index.Invalidate()
 	before := len(journal.filters)
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("tail re-derivation emitted %d duplicate fact(s)", emitted)
 	}
 	if len(journal.filters) <= before {
@@ -140,5 +143,55 @@ func TestCompletedFactIndexHighWaterIsTheReadsReach(t *testing.T) {
 	}
 	if got := journal.filters[len(journal.filters)-1].AfterSeq; got != head {
 		t.Fatalf("tail re-read resumed at AfterSeq=%d, want the previous read's reach %d (not the newest fact's seq 1)", got, head)
+	}
+}
+
+// TestCompletedFactIndexReconcileRootsReturnsWarmWarnings: the delta lane's
+// index warms over the same journal the sweep does, so a truncated archive
+// degrades its record too. The warning must reach the caller, or the archive
+// is silently missing from the delta lane's record.
+func TestCompletedFactIndexReconcileRootsReturnsWarmWarnings(t *testing.T) {
+	dir := t.TempDir()
+	truncated := writeTruncatedArchive(t, dir, 1, 400)
+	journal, err := events.NewFileRecorder(filepath.Join(dir, "events.jsonl"), &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("NewFileRecorder: %v", err)
+	}
+	t.Cleanup(func() { _ = journal.Close() })
+
+	store, rootIDs, _ := completionCorpus(t, 1)
+	var index CompletedFactIndex
+	emitted, warnings := index.ReconcileRoots(journal, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile")
+	if emitted != 1 {
+		t.Fatalf("ReconcileRoots emitted %d fact(s), want 1: the archive is skipped, not fatal", emitted)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], truncated) {
+		t.Fatalf("ReconcileRoots warnings = %q, want exactly one naming %s", warnings, truncated)
+	}
+}
+
+// latestSeqFailingJournal is a journal whose head cannot be read; List works.
+type latestSeqFailingJournal struct {
+	events.Provider
+}
+
+func (latestSeqFailingJournal) LatestSeq() (uint64, error) {
+	return 0, errors.New("head unreadable")
+}
+
+// TestCompletedFactIndexWarmWarnsWhenTheJournalHeadIsUnreadable: a LatestSeq
+// error does not fail the warm, because the high-water can fall back to the
+// newest fact read, but that fallback makes later tail reads reopen history.
+// The error must be reported, not replaced by a silent zero.
+func TestCompletedFactIndexWarmWarnsWhenTheJournalHeadIsUnreadable(t *testing.T) {
+	store, rootIDs, _ := completionCorpus(t, 1)
+	journal := latestSeqFailingJournal{Provider: events.NewFake()}
+	var index CompletedFactIndex
+	emitted, warnings := index.ReconcileRoots(journal, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile")
+	if emitted != 1 {
+		t.Fatalf("ReconcileRoots emitted %d fact(s), want 1: an unreadable head must not fail the warm", emitted)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "head unreadable") {
+		t.Fatalf("ReconcileRoots warnings = %q, want one carrying the LatestSeq error", warnings)
 	}
 }

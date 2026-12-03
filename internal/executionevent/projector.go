@@ -553,8 +553,9 @@ func ReconcileCompletedStores(recorder events.Provider, graphStores []beads.Grap
 //
 // It is the one-shot entry point. A caller on the tick holds a
 // [CompletedFactIndex] and calls [CompletedFactIndex.ReconcileRoots] instead, so
-// the journal read is paid once per process rather than once per pass.
-func ReconcileCompletedRoots(recorder events.Provider, graphStores []beads.GraphStore, rootIDs []string, actor string) int {
+// the journal read is paid once per process rather than once per pass. The
+// returned warnings are [CompletedFactIndex.ReconcileRoots]'s.
+func ReconcileCompletedRoots(recorder events.Provider, graphStores []beads.GraphStore, rootIDs []string, actor string) (int, []string) {
 	return (&CompletedFactIndex{}).ReconcileRoots(recorder, graphStores, rootIDs, actor)
 }
 
@@ -696,12 +697,17 @@ func (idx *CompletedFactIndex) Invalidate() {
 // close and the best-effort append, and a write that emits nothing (a Tx-shaped
 // one) leaves no bead.closed — so the full pass remains the convergence
 // backstop.
-func (idx *CompletedFactIndex) ReconcileRoots(recorder events.Provider, graphStores []beads.GraphStore, rootIDs []string, actor string) int {
+//
+// The returned warnings are the warm's: archives the journal read skipped as
+// unreadable, and a journal head that could not be read. The pass still ran;
+// the caller logs them, or the record silently lacks what they name.
+func (idx *CompletedFactIndex) ReconcileRoots(recorder events.Provider, graphStores []beads.GraphStore, rootIDs []string, actor string) (int, []string) {
 	if recorder == nil || len(rootIDs) == 0 {
-		return 0
+		return 0, nil
 	}
-	if _, err := idx.warm(recorder); err != nil {
-		return 0
+	warnings, err := idx.warm(recorder)
+	if err != nil {
+		return 0, warnings
 	}
 	emitted := 0
 	for _, graphStore := range graphStores {
@@ -721,7 +727,7 @@ func (idx *CompletedFactIndex) ReconcileRoots(recorder events.Provider, graphSto
 		sort.Slice(roots, func(i, j int) bool { return roots[i].ID < roots[j].ID })
 		emitted += reconcileRoots(recorder, graphStore, roots, idx, actor)
 	}
-	return emitted
+	return emitted, warnings
 }
 
 // warm loads the set from the journal when it is cold. A nil error means the
@@ -729,7 +735,7 @@ func (idx *CompletedFactIndex) ReconcileRoots(recorder events.Provider, graphSto
 // without the record would duplicate recovery facts, and a later pass retries.
 //
 // The returned warnings name archives the read skipped as unreadable (a
-// truncated .gz). A skipped archive degrades the record rather than failing
+// truncated .gz) and a journal head (LatestSeq) that could not be read. A skipped archive degrades the record rather than failing
 // it: a fail-fast read over a permanently truncated archive can never succeed,
 // so failing would stop the lane for good and re-read the whole history on
 // every retry. The cost of the skip is that a fact only that archive held may
@@ -782,13 +788,17 @@ func (idx *CompletedFactIndex) warm(recorder events.Provider) ([]string, error) 
 	//
 	// readHigh is the journal's reach when the read starts. Every event at or
 	// below it was already appended, so the read covers all of them and the
-	// next re-read can resume there. A LatestSeq error only costs that
-	// optimization: the high-water then falls back to the newest fact read.
+	// next re-read can resume there. A LatestSeq error does not fail the warm,
+	// but it is reported: the high-water then falls back to the newest fact
+	// read, so the next tail read reopens the history above that fact.
+	var warnings []string
 	readHigh, latestErr := recorder.LatestSeq()
 	if latestErr != nil {
 		readHigh = 0
+		warnings = append(warnings, fmt.Sprintf("journal head unreadable, high-water falls back to the newest fact read: %v", latestErr))
 	}
-	existing, warnings, err := completedFacts(recorder, events.Filter{Type: events.ExecutionStepCompleted, AfterSeq: afterSeq})
+	existing, readWarnings, err := completedFacts(recorder, events.Filter{Type: events.ExecutionStepCompleted, AfterSeq: afterSeq})
+	warnings = append(warnings, readWarnings...)
 	if err != nil {
 		return warnings, err
 	}

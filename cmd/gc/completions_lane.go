@@ -391,8 +391,8 @@ func (cr *CityRuntime) runCompletionsSweepChunk(backstop *executionevent.Complet
 		// The chunk read nothing: its idempotency record could not be loaded.
 		// Back the retry off instead of re-issuing the journal read at the
 		// chunk cadence; the sweep debt (forced latch, cadence clock) is kept.
-		// The error is logged: a lane that backs off without saying why fails
-		// silently: a truncated archive once sat behind this line unnamed.
+		// The error is logged so the back-off names its cause, such as an
+		// unreadable journal.
 		lane.noteSweepFailure(time.Now())
 		fmt.Fprintf(cr.stderr, "%s: completions sweep: journal warm failed: %v; retrying in %s\n", cr.logPrefix, result.WarmErr, completionsWarmFailureBackoff) //nolint:errcheck // best-effort stderr
 		return result

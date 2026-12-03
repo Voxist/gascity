@@ -987,13 +987,16 @@ func (cs *controllerState) reconcileExecutionCompletions() {
 // on maintainer-city is every tick: 69.7s of a 373s tick, paid to re-derive a
 // set that had not changed (ga-l7jdg). The index is owned by this method — the
 // tick goroutine is its only caller, and the off-tick sweep holds its own.
-func (cs *controllerState) reconcileExecutionCompletionsDelta(rootIDs []string) int {
+//
+// The returned warnings are the index warm's (see
+// [executionevent.CompletedFactIndex.ReconcileRoots]); the caller logs them.
+func (cs *controllerState) reconcileExecutionCompletionsDelta(rootIDs []string) (int, []string) {
 	if len(rootIDs) == 0 {
-		return 0
+		return 0, nil
 	}
 	ep, graphStores := cs.completionReconcileInputs(runtimePlane)
 	if ep == nil {
-		return 0
+		return 0, nil
 	}
 	return cs.completionsDeltaIndex.ReconcileRoots(ep, graphStores, rootIDs, "execution-reconcile")
 }

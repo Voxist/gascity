@@ -230,7 +230,7 @@ func TestCompletionsDeltaJournalReadBudgetWithNamedRoots(t *testing.T) {
 	named := rootIDs[:2]
 
 	index := &executionevent.CompletedFactIndex{}
-	if emitted := index.ReconcileRoots(journal, graphStores, named, "execution-reconcile"); emitted != len(named) {
+	if emitted, _ := index.ReconcileRoots(journal, graphStores, named, "execution-reconcile"); emitted != len(named) {
 		t.Fatalf("the warm-up pass emitted %d fact(s) for %d named root(s); the fixture has no completion work and the budget below is vacuous", emitted, len(named))
 	}
 	if journal.fullReads != 1 {
@@ -264,8 +264,8 @@ func TestCompletionsDeltaJournalReadBudgetWithNamedRoots(t *testing.T) {
 	fresh, freshBase, freshRoots := budgetCompletionsCorpusOfSize(t, 2)
 	freshJournal := &journalReadCounter{Provider: freshBase}
 	freshIndex := &executionevent.CompletedFactIndex{}
-	first := freshIndex.ReconcileRoots(freshJournal, []beads.GraphStore{{Store: fresh}}, freshRoots[:1], "execution-reconcile")
-	second := freshIndex.ReconcileRoots(freshJournal, []beads.GraphStore{{Store: fresh}}, freshRoots, "execution-reconcile")
+	first, _ := freshIndex.ReconcileRoots(freshJournal, []beads.GraphStore{{Store: fresh}}, freshRoots[:1], "execution-reconcile")
+	second, _ := freshIndex.ReconcileRoots(freshJournal, []beads.GraphStore{{Store: fresh}}, freshRoots, "execution-reconcile")
 	if first != 1 || second != 1 {
 		t.Fatalf("first pass emitted %d and the second (one more root) emitted %d, want 1 and 1: the warm index must still repair new work and must not repeat old facts", first, second)
 	}

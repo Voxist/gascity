@@ -64,7 +64,7 @@ func TestCompletedFactIndexReadsTheJournalOnceAndThenNever(t *testing.T) {
 	stores := []beads.GraphStore{{Store: store}}
 	var index CompletedFactIndex
 
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != len(rootIDs) {
+	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != len(rootIDs) {
 		t.Fatalf("first pass emitted %d, want %d — the budget below would be met by a pass that repairs nothing", emitted, len(rootIDs))
 	}
 	if journal.reads != 1 {
@@ -77,7 +77,7 @@ func TestCompletedFactIndexReadsTheJournalOnceAndThenNever(t *testing.T) {
 	}
 	warmHeadReads := journal.latestSeqs
 	for range 5 {
-		if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+		if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 			t.Fatalf("a repeat pass emitted %d fact(s); the index is not remembering what it recorded", emitted)
 		}
 	}
@@ -123,7 +123,7 @@ func TestCompletedFactIndexAbsorbsFactsFromTheFeedInsteadOfRereading(t *testing.
 	index.Absorb(fact)
 
 	before := len(fake.Events)
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the pass emitted %d duplicate fact(s) for a fact the feed already named", emitted)
 	}
 	if journal.reads != 1 {
@@ -137,7 +137,7 @@ func TestCompletedFactIndexAbsorbsFactsFromTheFeedInsteadOfRereading(t *testing.
 	// suppression above is idempotency and not a lane that stopped emitting.
 	store2, roots2, _ := completionCorpus(t, 1)
 	var fresh CompletedFactIndex
-	if emitted := fresh.ReconcileRoots(&countingJournal{Provider: events.NewFake()}, []beads.GraphStore{{Store: store2}}, roots2, "execution-reconcile"); emitted != 1 {
+	if emitted, _ := fresh.ReconcileRoots(&countingJournal{Provider: events.NewFake()}, []beads.GraphStore{{Store: store2}}, roots2, "execution-reconcile"); emitted != 1 {
 		t.Fatalf("an unrecorded close emitted %d fact(s), want 1", emitted)
 	}
 }
@@ -156,7 +156,7 @@ func TestCompletedFactIndexInvalidateRebuildsFromTheJournal(t *testing.T) {
 		t.Fatalf("warm-up cost %d read(s), want 1", journal.reads)
 	}
 	index.Invalidate()
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the rebuilt index emitted %d duplicate fact(s); the rebuild did not see the journal it just wrote", emitted)
 	}
 	if journal.reads != 2 {
@@ -171,12 +171,12 @@ func TestCompletedFactIndexRefusesToEmitOnAnUnreadableJournal(t *testing.T) {
 	store, rootIDs, _ := completionCorpus(t, 1)
 	broken := events.NewFailFake()
 	var index CompletedFactIndex
-	if emitted := index.ReconcileRoots(broken, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _ := index.ReconcileRoots(broken, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("emitted %d fact(s) with no readable idempotency record, want 0", emitted)
 	}
 	// Control: the same corpus over a readable journal DOES emit, so the zero
 	// above is the refusal and not an empty fixture.
-	if emitted := (&CompletedFactIndex{}).ReconcileRoots(events.NewFake(), []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile"); emitted != 1 {
+	if emitted, _ := (&CompletedFactIndex{}).ReconcileRoots(events.NewFake(), []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile"); emitted != 1 {
 		t.Fatalf("emitted %d fact(s) over a readable journal, want 1", emitted)
 	}
 }

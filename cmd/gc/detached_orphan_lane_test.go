@@ -553,14 +553,14 @@ func TestCompletionFactIndexWiringAbsorbsAndInvalidates(t *testing.T) {
 	}
 	journal.Record(fact)
 	cr.absorbCompletionFact(fact)
-	if emitted := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{root.ID}, "execution-reconcile"); emitted != 0 {
+	if emitted, _ := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{root.ID}, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the pass emitted %d duplicate fact(s) for a close the feed already named", emitted)
 	}
 
 	// Control: an index whose feed declared a gap rebuilds — and still refuses
 	// the duplicate, because the rebuild reads the journal the fact is in.
 	cr.invalidateCompletionFacts()
-	if emitted := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{root.ID}, "execution-reconcile"); emitted != 0 {
+	if emitted, _ := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{root.ID}, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the rebuilt index emitted %d duplicate fact(s)", emitted)
 	}
 	// Second control: the hooks are nil-safe on a runtime with no controller
