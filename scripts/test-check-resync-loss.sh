@@ -1898,6 +1898,160 @@ else
 	rm -f "$hookF_out"
 fi
 rm -rf "$hookF_remote" "$hookF_work"
+
+# hookG/hookH set up a branch pushed before main gained a merge, then rebase it
+# onto that main. The force-push's range (old tip..new tip) then holds main's
+# merge, which already passed this gate on its way into main (ga-05vt3.84).
+# hook_rebased_branch_setup <work>: echoes the merge commit main gained.
+hook_rebased_branch_setup() {
+	(
+		set -e
+		cd "$1"
+		git checkout -q -b feature main
+		echo feature >feature.txt
+		git add -A
+		git commit -qm "feature: one commit"
+		git push -q origin feature
+
+		git checkout -q -b side main
+		echo side >side.txt
+		git add -A
+		git commit -qm "side: one commit"
+		git checkout -q main
+		git merge -q --no-ff --no-edit side >/dev/null
+		# The merge reaches main the way a resync does: once, acknowledged.
+		RESYNC_LOSS_ACK=1 git push -q origin main 2>/dev/null
+
+		git checkout -q feature
+		git rebase -q main
+		git rev-parse main
+	)
+}
+
+echo "-- does not re-check merges already on the remote's main when a rebased branch is force-pushed --"
+read -r hookG_remote hookG_work <<<"$(hook_setup_repo poison)"
+if ! hookG_merge=$(hook_rebased_branch_setup "$hookG_work"); then
+	record_fail "hook/skips-merges-already-on-remote-main" "fixture setup failed"
+else
+	hookG_out=$(mktemp "${TMPDIR:-/tmp}/crl-hook-outG.XXXXXX")
+	(cd "$hookG_work" && GIT_TERMINAL_PROMPT=0 git push --force origin feature) >"$hookG_out" 2>&1
+	hookG_rc=$?
+	if [ "$hookG_rc" -eq 0 ] && [ "$(hook_remote_sha "$hookG_remote" "refs/heads/feature")" = "$(git -C "$hookG_work" rev-parse feature)" ]; then
+		record_pass "hook/skips-merges-already-on-remote-main (merge $hookG_merge not re-checked)"
+	else
+		record_fail "hook/skips-merges-already-on-remote-main" "rc=$hookG_rc:"
+		sed 's/^/    /' "$hookG_out"
+	fi
+	rm -f "$hookG_out"
+fi
+rm -rf "$hookG_remote" "$hookG_work"
+
+echo "-- still checks a merge the rebased branch brings itself --"
+read -r hookH_remote hookH_work <<<"$(hook_setup_repo poison)"
+if ! hook_rebased_branch_setup "$hookH_work" >/dev/null || ! (
+	set -e
+	cd "$hookH_work"
+	git checkout -q -b feature-side feature
+	echo own >own.txt
+	git add -A
+	git commit -qm "feature-side: one commit"
+	git checkout -q feature
+	git merge -q --no-ff --no-edit feature-side >/dev/null
+); then
+	record_fail "hook/checks-merges-the-branch-brings" "fixture setup failed"
+else
+	hookH_before=$(hook_remote_sha "$hookH_remote" "refs/heads/feature")
+	hookH_out=$(mktemp "${TMPDIR:-/tmp}/crl-hook-outH.XXXXXX")
+	(cd "$hookH_work" && GIT_TERMINAL_PROMPT=0 git push --force origin feature) >"$hookH_out" 2>&1
+	hookH_rc=$?
+	if [ "$hookH_rc" -ne 0 ] && grep -q POISON "$hookH_out" && [ "$(hook_remote_sha "$hookH_remote" "refs/heads/feature")" = "$hookH_before" ]; then
+		record_pass "hook/checks-merges-the-branch-brings (rejected, remote unchanged)"
+	else
+		record_fail "hook/checks-merges-the-branch-brings" "rc=$hookH_rc:"
+		sed 's/^/    /' "$hookH_out"
+	fi
+	rm -f "$hookH_out"
+fi
+rm -rf "$hookH_remote" "$hookH_work"
+
+echo "-- still checks a merge the remote's main dropped but this clone's tracking ref still holds --"
+read -r hookI_remote hookI_work <<<"$(hook_setup_repo poison)"
+# main is force-rewound on the remote past its merge after this clone fetched,
+# so refs/remotes/origin/main is ahead of the remote and still names the merge.
+if ! hookI_merge=$(hook_rebased_branch_setup "$hookI_work") ||
+	! git -C "$hookI_remote" update-ref refs/heads/main "${hookI_merge}^1" ||
+	[ "$(git -C "$hookI_work" rev-parse refs/remotes/origin/main)" != "$hookI_merge" ]; then
+	record_fail "hook/checks-merges-the-remote-main-dropped" "fixture setup failed"
+else
+	hookI_before=$(hook_remote_sha "$hookI_remote" "refs/heads/feature")
+	hookI_out=$(mktemp "${TMPDIR:-/tmp}/crl-hook-outI.XXXXXX")
+	(cd "$hookI_work" && GIT_TERMINAL_PROMPT=0 git push --force origin feature) >"$hookI_out" 2>&1
+	hookI_rc=$?
+	if [ "$hookI_rc" -ne 0 ] && grep -q POISON "$hookI_out" && [ "$(hook_remote_sha "$hookI_remote" "refs/heads/feature")" = "$hookI_before" ]; then
+		record_pass "hook/checks-merges-the-remote-main-dropped (rejected, remote unchanged)"
+	else
+		record_fail "hook/checks-merges-the-remote-main-dropped" "rc=$hookI_rc:"
+		sed 's/^/    /' "$hookI_out"
+	fi
+	rm -f "$hookI_out"
+fi
+rm -rf "$hookI_remote" "$hookI_work"
+
+echo "-- reads main from the repository the push goes to, not the remote's fetch URL --"
+read -r hookJ_remote hookJ_work <<<"$(hook_setup_repo poison)"
+hookJ_decoy="$(mktemp -d "${TMPDIR:-/tmp}/crl-hook-decoy.XXXXXX")"
+# The fetch URL names a copy whose main still holds the merge; the push URL
+# names the real remote, whose main was rewound past it.
+if ! hookJ_merge=$(hook_rebased_branch_setup "$hookJ_work") ||
+	! git clone -q --bare "$hookJ_remote" "$hookJ_decoy/repo.git" ||
+	! git -C "$hookJ_remote" update-ref refs/heads/main "${hookJ_merge}^1" ||
+	! git -C "$hookJ_work" remote set-url origin "$hookJ_decoy/repo.git" ||
+	! git -C "$hookJ_work" remote set-url --push origin "$hookJ_remote"; then
+	record_fail "hook/reads-main-from-the-push-url" "fixture setup failed"
+else
+	hookJ_before=$(hook_remote_sha "$hookJ_remote" "refs/heads/feature")
+	hookJ_out=$(mktemp "${TMPDIR:-/tmp}/crl-hook-outJ.XXXXXX")
+	(cd "$hookJ_work" && GIT_TERMINAL_PROMPT=0 git push --force origin feature) >"$hookJ_out" 2>&1
+	hookJ_rc=$?
+	if [ "$hookJ_rc" -ne 0 ] && grep -q POISON "$hookJ_out" && [ "$(hook_remote_sha "$hookJ_remote" "refs/heads/feature")" = "$hookJ_before" ]; then
+		record_pass "hook/reads-main-from-the-push-url (rejected, remote unchanged)"
+	else
+		record_fail "hook/reads-main-from-the-push-url" "rc=$hookJ_rc:"
+		sed 's/^/    /' "$hookJ_out"
+	fi
+	rm -f "$hookJ_out"
+fi
+rm -rf "$hookJ_remote" "$hookJ_work" "$hookJ_decoy"
+
+echo "-- names the fetch when the remote's main moved past this clone --"
+read -r hookK_remote hookK_work <<<"$(hook_setup_repo poison)"
+hookK_other="$(mktemp -d "${TMPDIR:-/tmp}/crl-hook-other.XXXXXX")"
+# Someone else advances main after this clone rebased onto it, so the remote's
+# main tip is not in this clone and main's merge cannot be left out.
+if ! hook_rebased_branch_setup "$hookK_work" >/dev/null || ! (
+	set -e
+	git clone -q "$hookK_remote" "$hookK_other/w"
+	cd "$hookK_other/w"
+	echo later >later.txt
+	git add -A
+	git commit -qm "main: a later commit"
+	git push -q origin main
+); then
+	record_fail "hook/names-the-fetch-when-main-moved" "fixture setup failed"
+else
+	hookK_before=$(hook_remote_sha "$hookK_remote" "refs/heads/feature")
+	hookK_out=$(mktemp "${TMPDIR:-/tmp}/crl-hook-outK.XXXXXX")
+	(cd "$hookK_work" && GIT_TERMINAL_PROMPT=0 git push --force origin feature) >"$hookK_out" 2>&1
+	hookK_rc=$?
+	if [ "$hookK_rc" -ne 0 ] && grep -q "git fetch origin main" "$hookK_out" && [ "$(hook_remote_sha "$hookK_remote" "refs/heads/feature")" = "$hookK_before" ]; then
+		record_pass "hook/names-the-fetch-when-main-moved (rejected with the fetch named)"
+	else
+		record_fail "hook/names-the-fetch-when-main-moved" "rc=$hookK_rc:"
+		sed 's/^/    /' "$hookK_out"
+	fi
+	rm -f "$hookK_out"
+fi
+rm -rf "$hookK_remote" "$hookK_work" "$hookK_other"
 rm -f "$poison_resync_script"
 
 # ---------------------------------------------------------------------------

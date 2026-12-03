@@ -31,6 +31,38 @@ replay_refs() {
 # own pre-push hook alive.
 "$repo_root/.githooks/lib/beads-chain.sh" pre-push "$@" < <(replay_refs)
 
+# Where to show the remote in messages. A URL push passes its URL as typed, so
+# strip credentials first: the whole userinfo for http(s), where the user name
+# can be the token, and only the password elsewhere, keeping the user an ssh
+# fetch needs.
+remote_display="$(printf '%s' "${1:-}" | sed -E \
+  -e 's#^(https?://)[^/]*@#\1#' \
+  -e 's#^([A-Za-z][A-Za-z0-9+.-]*://[^/@:]*):[^/]*@#\1@#')"
+
+# The resync-loss scan below leaves out merges the remote's main already holds.
+# lookup_remote_main sets remote_main_sha to that main's tip, asking the
+# repository the push goes to ($2, the push URL, which is $1 for a URL push)
+# rather than this clone's remote-tracking ref, which can be ahead of the
+# remote (main force-rewound past a merge since the last fetch). It asks once,
+# and only for a push whose range holds a merge. remote_main_sha stays empty,
+# and the scan leaves out nothing, when the remote cannot be read, has no main,
+# or its tip is not in this clone; the last case says which fetch fixes it.
+# ls-remote reads /dev/null: it runs inside the loop over the pushed refs, and
+# an ssh transport would otherwise read the rest of that list.
+push_target="${2:-${1:-}}"
+remote_main_looked_up=0
+remote_main_sha=""
+lookup_remote_main() {
+  [ "$remote_main_looked_up" = 0 ] || return 0
+  remote_main_looked_up=1
+  remote_main_sha="$(git ls-remote "$push_target" refs/heads/main </dev/null 2>/dev/null |
+    awk '$2 == "refs/heads/main" { print $1; exit }' || true)"
+  if [ -n "$remote_main_sha" ] && ! git cat-file -e "${remote_main_sha}^{commit}" 2>/dev/null; then
+    echo "pre-push: main on $remote_display is at $remote_main_sha, which this clone has not fetched, so the merges main holds are checked again below; run 'git fetch $remote_display main' and push again to leave them out" >&2
+    remote_main_sha=""
+  fi
+}
+
 go_changed=0
 any_non_deletion=0
 resync_loss_merges=()
@@ -70,12 +102,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     if ! git cat-file -e "$remote_sha"; then
       # Name the ref: a plain `git fetch <remote>` follows the remote's refspec,
       # which can skip this tip (a --single-branch clone, a URL push, a moved
-      # tag). A URL push passes its URL as typed, so strip credentials first:
-      # the whole userinfo for http(s), where the user name can be the token,
-      # and only the password elsewhere, keeping the user an ssh fetch needs.
-      remote_display="$(printf '%s' "$1" | sed -E \
-        -e 's#^(https?://)[^/]*@#\1#' \
-        -e 's#^([A-Za-z][A-Za-z0-9+.-]*://[^/@:]*):[^/]*@#\1@#')"
+      # tag).
       echo "pre-push: $remote_ref is at $remote_sha on $remote_display, which this clone has not fetched; run 'git fetch $remote_display $remote_ref' and push again" >&2
       exit 1
     fi
@@ -98,10 +125,27 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     # pushed range is one cheap git-native scan (no script invocation) per
     # ref; an ordinary non-merge push finds nothing and never invokes
     # check-resync-loss.sh at all.
+    #
+    # Merges the remote's main already holds are left out: they are main's
+    # history, not this push's. A branch rebased onto main carries them in its
+    # old-tip..new-tip range, and re-checking them would fail its force-push
+    # on a resync merge it did not make (ga-05vt3.84).
+    if ! range_merges="$(git rev-list "${remote_sha}..${local_sha}" --merges)"; then
+      echo "pre-push: cannot list the merges in $remote_sha..$local_sha" >&2
+      exit 1
+    fi
+    if [ -n "$range_merges" ]; then
+      lookup_remote_main
+      if [ -n "$remote_main_sha" ] &&
+        ! range_merges="$(git rev-list "${remote_sha}..${local_sha}" --merges --not "$remote_main_sha")"; then
+        echo "pre-push: cannot list the merges in $remote_sha..$local_sha outside main" >&2
+        exit 1
+      fi
+    fi
     while IFS= read -r merge_sha; do
       [ -n "$merge_sha" ] || continue
       resync_loss_merges+=("$merge_sha")
-    done < <(git rev-list "${remote_sha}..${local_sha}" --merges 2>/dev/null)
+    done <<<"$range_merges"
   fi
 done < <(replay_refs)
 
