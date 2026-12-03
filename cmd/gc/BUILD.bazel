@@ -2525,6 +2525,7 @@ go_test(
         "session_resume_user_hold_test.go",
         "session_rollback_pending_create_atomic_test.go",
         "session_runtime_binding_test.go",
+        "session_runtime_unobserved_reachability_test.go",
         "session_scaffold_staging_test.go",
         "session_sleep_acp_idle_probe_test.go",
         "session_sleep_attached_test.go",
