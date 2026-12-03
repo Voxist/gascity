@@ -73,7 +73,7 @@ func TestFleetHostWakefulnessCheckPassesWhenSleepAndDisksleepAreZero(t *testing.
 	}
 }
 
-func TestFleetHostWakefulnessCheckFailsWhenACSleepIsNonZero(t *testing.T) {
+func TestFleetHostWakefulnessCheckWarnsWhenACSleepIsNonZero(t *testing.T) {
 	prev := readPmsetACCustom
 	readPmsetACCustom = func() (pmsetACCustomSettings, error) {
 		return pmsetACCustomSettings{sleep: 1, disksleep: 0, powernap: 0}, nil
@@ -82,15 +82,15 @@ func TestFleetHostWakefulnessCheckFailsWhenACSleepIsNonZero(t *testing.T) {
 
 	c := newFleetHostWakefulnessDoctorCheck()
 	res := c.Run(nil)
-	if res.Status != doctor.StatusError {
-		t.Fatalf("status = %v, want StatusError; message=%q", res.Status, res.Message)
+	if res.Status != doctor.StatusWarning {
+		t.Fatalf("status = %v, want StatusWarning; message=%q", res.Status, res.Message)
 	}
 	if res.FixHint == "" || !strings.Contains(res.FixHint, "sudo pmset") {
 		t.Fatalf("FixHint = %q, want the remediation pmset command", res.FixHint)
 	}
 }
 
-func TestFleetHostWakefulnessCheckFailsWhenDisksleepIsNonZero(t *testing.T) {
+func TestFleetHostWakefulnessCheckWarnsWhenDisksleepIsNonZero(t *testing.T) {
 	prev := readPmsetACCustom
 	readPmsetACCustom = func() (pmsetACCustomSettings, error) {
 		return pmsetACCustomSettings{sleep: 0, disksleep: 1, powernap: 0}, nil
@@ -99,8 +99,8 @@ func TestFleetHostWakefulnessCheckFailsWhenDisksleepIsNonZero(t *testing.T) {
 
 	c := newFleetHostWakefulnessDoctorCheck()
 	res := c.Run(nil)
-	if res.Status != doctor.StatusError {
-		t.Fatalf("status = %v, want StatusError; message=%q", res.Status, res.Message)
+	if res.Status != doctor.StatusWarning {
+		t.Fatalf("status = %v, want StatusWarning; message=%q", res.Status, res.Message)
 	}
 }
 

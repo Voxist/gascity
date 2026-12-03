@@ -106,6 +106,10 @@ func (*fleetHostWakefulnessDoctorCheck) Fix(_ *doctor.CheckContext) error { retu
 // anything `gc start`'s warm-up scan needs on every boot.
 func (*fleetHostWakefulnessDoctorCheck) WarmupEligible() bool { return false }
 
+// Run reads the host's AC power settings. Non-zero sleep or disksleep is a
+// warning, not an error: the check cannot tell a fleet host from a developer
+// Mac, where sleeping on AC power is normal, so it must not fail `gc doctor`
+// there.
 func (c *fleetHostWakefulnessDoctorCheck) Run(_ *doctor.CheckContext) *doctor.CheckResult {
 	settings, err := readPmsetACCustom()
 	if errors.Is(err, errPmsetNotDarwin) {
@@ -125,9 +129,9 @@ func (c *fleetHostWakefulnessDoctorCheck) Run(_ *doctor.CheckContext) *doctor.Ch
 	if settings.sleep > 0 || settings.disksleep > 0 {
 		return &doctor.CheckResult{
 			Name:   c.Name(),
-			Status: doctor.StatusError,
+			Status: doctor.StatusWarning,
 			Message: fmt.Sprintf(
-				"AC sleep=%d disksleep=%d (both must be 0): a sleeping fleet host cannot fire launchd probes, "+
+				"AC sleep=%d disksleep=%d (a fleet host needs both at 0): a sleeping fleet host cannot fire launchd probes, "+
 					"and DarkWake orders fetch without network and misfile DNS failures as remote_corrupt CRITICAL pages (vc-zbxw)",
 				settings.sleep, settings.disksleep),
 			FixHint: "sudo pmset -c sleep 0 disksleep 0 powernap 0",
