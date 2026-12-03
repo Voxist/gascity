@@ -131,3 +131,87 @@ func TestWatchConfigDirs_CityRootIgnoresFilesThatAreNotConfigInputs(t *testing.T
 	}
 	expectPoke("agents/ was created")
 }
+
+// TestConfigWatchInputs_DeclaredRootsAreNeverIgnored: a pack root the config
+// declares (a rig include, a PackDirs or RigPackDirs entry) is a recursive
+// target, but it may not exist yet when the watch starts, so it is not watched
+// and its parent may be a filtered shallow directory. The entry that brings it
+// into being, the root itself or a missing ancestor of it, must still count,
+// or the reload that discovers the new root never runs. Any other entry of the
+// filtered directory, a directory included, is still ignored.
+func TestConfigWatchInputs_DeclaredRootsAreNeverIgnored(t *testing.T) {
+	dir := t.TempDir()
+	inputs := newConfigWatchInputs([]config.WatchTarget{
+		{
+			Path:                dir,
+			DiscoverConventions: true,
+			Inputs:              []string{filepath.Join(dir, "city.toml")},
+		},
+		{Path: filepath.Join(dir, "rig-pack"), Recursive: true},
+		{Path: filepath.Join(dir, "packs", "shared"), Recursive: true},
+	})
+
+	for _, path := range []string{
+		filepath.Join(dir, "city.toml"),
+		filepath.Join(dir, "rig-pack"),
+		filepath.Join(dir, "packs"),
+	} {
+		if inputs.ignores(path) {
+			t.Errorf("ignores(%q) = true, want false", path)
+		}
+	}
+	for _, path := range []string{
+		filepath.Join(dir, "notes.txt"),
+		filepath.Join(dir, "scratch-dir"),
+		filepath.Join(dir, "rig-pack.bak"),
+	} {
+		if !inputs.ignores(path) {
+			t.Errorf("ignores(%q) = false, want true", path)
+		}
+	}
+}
+
+// TestWatchConfigDirs_CreatingDeclaredPackRootUnderFilteredCityRootPokes: a
+// rig include that names a directory under the city root which does not exist
+// yet, under a name that is not a convention root, must wake the reloader when
+// the directory is created, so the reload can discover and watch it. The city
+// root lists Inputs, so this is the case the Inputs filter must not swallow.
+func TestWatchConfigDirs_CreatingDeclaredPackRootUnderFilteredCityRootPokes(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "city.toml")
+	if err := os.WriteFile(tomlPath, []byte("[workspace]\nname = \"test\"\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(city.toml): %v", err)
+	}
+	packRoot := filepath.Join(dir, "rig-pack")
+
+	var dirty atomic.Bool
+	pokeCh := make(chan struct{}, 1)
+	var stderr bytes.Buffer
+	cleanup := watchConfigTargets([]config.WatchTarget{
+		{
+			Path:                dir,
+			DiscoverConventions: true,
+			Inputs: []string{
+				tomlPath,
+				filepath.Join(dir, "pack.toml"),
+				filepath.Join(dir, "packs.lock"),
+			},
+		},
+		{Path: packRoot, Recursive: true},
+	}, testConfigDebounce, &dirty, newLegacyWake(pokeCh, nil), &stderr)
+	defer cleanup()
+
+	select {
+	case <-pokeCh:
+	default:
+	}
+	dirty.Store(false)
+
+	if err := os.Mkdir(packRoot, 0o755); err != nil {
+		t.Fatalf("Mkdir(rig-pack): %v", err)
+	}
+	awaitClose(t, pokeCh, "watcher poke after the declared pack root was created")
+	if !dirty.Load() {
+		t.Fatalf("dirty flag not set after the declared pack root was created; stderr=%q", stderr.String())
+	}
+}

@@ -1060,9 +1060,12 @@ func shouldIgnoreConfigWatchEvent(path string) bool {
 // swap files, review dumps), so without this filter each of their writes woke
 // the reloader. Only directories whose target listed Inputs are filtered; any
 // other event (recursive pack and convention roots, a file target, a directory
-// with no Inputs) passes this filter. An event that passes it is then checked
-// by the second filter, configWatchAttrStamps, which drops a bare Chmod that
-// moved none of the file's attributes.
+// with no Inputs) passes this filter. Besides the listed Inputs, a filtered
+// directory counts each name on the path of a declared recursive root, so the
+// creation of a root that did not exist when the watch started still counts.
+// An event that passes this filter is then checked by the second one,
+// configWatchAttrStamps, which drops a bare Chmod that moved none of the
+// file's attributes.
 type configWatchInputs struct {
 	dirs map[string]map[string]struct{}
 }
@@ -1091,12 +1094,33 @@ func newConfigWatchInputs(targets []config.WatchTarget) configWatchInputs {
 			delete(in.dirs, normalizePathForCompare(target.Path))
 		}
 	}
+	// A declared recursive root that does not exist yet is not watched, so the
+	// entry that brings it into being is an event in some filtered parent: the
+	// root itself, or the first missing directory on its path. That event must
+	// count, or no reload ever discovers the root. Each name on the root's path
+	// is therefore an input of the filtered directory that holds it.
+	for _, target := range targets {
+		if !target.Recursive {
+			continue
+		}
+		for path := normalizePathForCompare(target.Path); ; {
+			parent := filepath.Dir(path)
+			if parent == path {
+				break
+			}
+			if files, ok := in.dirs[parent]; ok {
+				files[filepath.Base(path)] = struct{}{}
+			}
+			path = parent
+		}
+	}
 	return in
 }
 
 // ignores reports whether path is an entry of a filtered shallow directory that
-// is not one of its config inputs. Convention roots (agents/, formulas/, ...)
-// are handled by the caller before this is asked.
+// is neither one of its config inputs nor a declared recursive root or an
+// ancestor of one. Convention roots (agents/, formulas/, ...) are handled by
+// the caller, which keeps an event for one even when this reports true.
 func (in configWatchInputs) ignores(path string) bool {
 	if len(in.dirs) == 0 {
 		return false
