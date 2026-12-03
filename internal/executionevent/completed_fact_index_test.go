@@ -64,19 +64,25 @@ func TestCompletedFactIndexReadsTheJournalOnceAndThenNever(t *testing.T) {
 	stores := []beads.GraphStore{{Store: store}}
 	var index CompletedFactIndex
 
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != len(rootIDs) {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != len(rootIDs) {
 		t.Fatalf("first pass emitted %d, want %d — the budget below would be met by a pass that repairs nothing", emitted, len(rootIDs))
 	}
 	if journal.reads != 1 {
 		t.Fatalf("warming the index cost %d journal read(s), want 1", journal.reads)
 	}
+	// The warm's one read also reads the head once, to record how far the read
+	// reached (the high-water). Only a pass that reads the journal pays that.
+	if journal.latestSeqs > 1 {
+		t.Fatalf("warming the index cost %d head read(s), want at most 1", journal.latestSeqs)
+	}
+	warmHeadReads := journal.latestSeqs
 	for range 5 {
-		if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+		if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 			t.Fatalf("a repeat pass emitted %d fact(s); the index is not remembering what it recorded", emitted)
 		}
 	}
-	if journal.reads != 1 || journal.latestSeqs != 0 {
-		t.Fatalf("5 further passes cost %d journal read(s) and %d head read(s), want 1 and 0 in total", journal.reads, journal.latestSeqs)
+	if journal.reads != 1 || journal.latestSeqs != warmHeadReads {
+		t.Fatalf("5 further passes cost %d journal read(s) and %d head read(s), want 1 and %d in total", journal.reads, journal.latestSeqs, warmHeadReads)
 	}
 }
 
@@ -92,11 +98,15 @@ func TestCompletedFactIndexAbsorbsFactsFromTheFeedInsteadOfRereading(t *testing.
 
 	// Warm the index while the journal is still empty, then let the close path
 	// record the fact this pass would otherwise have to invent.
-	index.ReconcileRoots(journal, stores, nil, "execution-reconcile") // no roots: no warm-up
+	if _, _, err := index.ReconcileRoots(journal, stores, nil, "execution-reconcile"); err != nil { // no roots: no warm-up
+		t.Fatalf("ReconcileRoots: %v", err)
+	}
 	if journal.reads != 0 {
 		t.Fatalf("a pass with no named roots read the journal %d time(s), want 0", journal.reads)
 	}
-	index.ReconcileRoots(journal, stores, []string{"gcg-absent"}, "execution-reconcile")
+	if _, _, err := index.ReconcileRoots(journal, stores, []string{"gcg-absent"}, "execution-reconcile"); err != nil {
+		t.Fatalf("ReconcileRoots: %v", err)
+	}
 	if journal.reads != 1 {
 		t.Fatalf("the warm-up read the journal %d time(s), want 1", journal.reads)
 	}
@@ -117,7 +127,7 @@ func TestCompletedFactIndexAbsorbsFactsFromTheFeedInsteadOfRereading(t *testing.
 	index.Absorb(fact)
 
 	before := len(fake.Events)
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the pass emitted %d duplicate fact(s) for a fact the feed already named", emitted)
 	}
 	if journal.reads != 1 {
@@ -131,7 +141,7 @@ func TestCompletedFactIndexAbsorbsFactsFromTheFeedInsteadOfRereading(t *testing.
 	// suppression above is idempotency and not a lane that stopped emitting.
 	store2, roots2, _ := completionCorpus(t, 1)
 	var fresh CompletedFactIndex
-	if emitted := fresh.ReconcileRoots(&countingJournal{Provider: events.NewFake()}, []beads.GraphStore{{Store: store2}}, roots2, "execution-reconcile"); emitted != 1 {
+	if emitted, _, _ := fresh.ReconcileRoots(&countingJournal{Provider: events.NewFake()}, []beads.GraphStore{{Store: store2}}, roots2, "execution-reconcile"); emitted != 1 {
 		t.Fatalf("an unrecorded close emitted %d fact(s), want 1", emitted)
 	}
 }
@@ -145,12 +155,14 @@ func TestCompletedFactIndexInvalidateRebuildsFromTheJournal(t *testing.T) {
 	stores := []beads.GraphStore{{Store: store}}
 	var index CompletedFactIndex
 
-	index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile")
+	if _, _, err := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); err != nil {
+		t.Fatalf("ReconcileRoots: %v", err)
+	}
 	if journal.reads != 1 {
 		t.Fatalf("warm-up cost %d read(s), want 1", journal.reads)
 	}
 	index.Invalidate()
-	if emitted := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the rebuilt index emitted %d duplicate fact(s); the rebuild did not see the journal it just wrote", emitted)
 	}
 	if journal.reads != 2 {
@@ -165,12 +177,12 @@ func TestCompletedFactIndexRefusesToEmitOnAnUnreadableJournal(t *testing.T) {
 	store, rootIDs, _ := completionCorpus(t, 1)
 	broken := events.NewFailFake()
 	var index CompletedFactIndex
-	if emitted := index.ReconcileRoots(broken, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(broken, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("emitted %d fact(s) with no readable idempotency record, want 0", emitted)
 	}
 	// Control: the same corpus over a readable journal DOES emit, so the zero
 	// above is the refusal and not an empty fixture.
-	if emitted := (&CompletedFactIndex{}).ReconcileRoots(events.NewFake(), []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile"); emitted != 1 {
+	if emitted, _, _ := (&CompletedFactIndex{}).ReconcileRoots(events.NewFake(), []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile"); emitted != 1 {
 		t.Fatalf("emitted %d fact(s) over a readable journal, want 1", emitted)
 	}
 }
@@ -237,7 +249,9 @@ func TestCompletedFactIndexGrowthBoundDoesNotRebuildEveryPass(t *testing.T) {
 	stores := []beads.GraphStore{{Store: store}}
 	var index CompletedFactIndex
 
-	index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile")
+	if _, _, err := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); err != nil {
+		t.Fatalf("ReconcileRoots: %v", err)
+	}
 	if journal.reads != 1 {
 		t.Fatalf("warm-up cost %d journal read(s), want 1", journal.reads)
 	}
@@ -247,7 +261,9 @@ func TestCompletedFactIndexGrowthBoundDoesNotRebuildEveryPass(t *testing.T) {
 		t.Fatalf("the loaded index holds %d fact(s), which does not exceed the cap of %d; the fixture proves nothing", len(index.facts), completedFactIndexGrowthCap)
 	}
 	for range 5 {
-		index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile")
+		if _, _, err := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); err != nil {
+			t.Fatalf("ReconcileRoots: %v", err)
+		}
 	}
 	if journal.reads != 1 {
 		t.Fatalf("5 passes over an oversized journal cost %d read(s) in total, want 1 — an absolute cap would rebuild on every one", journal.reads)
@@ -259,7 +275,9 @@ func TestCompletedFactIndexGrowthBoundDoesNotRebuildEveryPass(t *testing.T) {
 		index.facts[completedFactKey{subject: "grown-" + itoa(i)}] = true
 	}
 	index.mu.Unlock()
-	index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile")
+	if _, _, err := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); err != nil {
+		t.Fatalf("ReconcileRoots: %v", err)
+	}
 	if journal.reads != 2 {
 		t.Fatalf("a set grown a full cap past its baseline cost %d read(s) in total, want 2 — the bound never fires and the index is a leak", journal.reads)
 	}

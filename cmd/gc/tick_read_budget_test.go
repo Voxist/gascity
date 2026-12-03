@@ -121,7 +121,9 @@ func TestSteadyTickStoreRoundTripBudget(t *testing.T) {
 			steadyBudget: 0,
 			steady: func(t *testing.T) (*latencyStore, int) {
 				store, recorder, _ := budgetCompletionsCorpus(t)
-				executionevent.ReconcileCompletedRoots(recorder, []beads.GraphStore{{Store: store}}, nil, "execution-reconcile")
+				if _, _, err := executionevent.ReconcileCompletedRoots(recorder, []beads.GraphStore{{Store: store}}, nil, "execution-reconcile"); err != nil {
+					t.Fatalf("ReconcileCompletedRoots: %v", err)
+				}
 				return store, store.roundTrips
 			},
 			convergence: func(t *testing.T) int {
@@ -230,16 +232,24 @@ func TestCompletionsDeltaJournalReadBudgetWithNamedRoots(t *testing.T) {
 	named := rootIDs[:2]
 
 	index := &executionevent.CompletedFactIndex{}
-	if emitted := index.ReconcileRoots(journal, graphStores, named, "execution-reconcile"); emitted != len(named) {
+	if emitted, _, _ := index.ReconcileRoots(journal, graphStores, named, "execution-reconcile"); emitted != len(named) {
 		t.Fatalf("the warm-up pass emitted %d fact(s) for %d named root(s); the fixture has no completion work and the budget below is vacuous", emitted, len(named))
 	}
 	if journal.fullReads != 1 {
 		t.Fatalf("warming the fact index cost %d full journal read(s), want exactly 1", journal.fullReads)
 	}
+	// The warm's one read also reads the head once, to record how far it
+	// reached (the high-water). Only a pass that reads the journal pays that.
+	if journal.latestSeqs > 1 {
+		t.Fatalf("warming the fact index cost %d head read(s), want at most 1", journal.latestSeqs)
+	}
+	warmHeadReads := journal.latestSeqs
 
 	// Steady ticks: roots named every time, as on maintainer-city.
 	for range 8 {
-		index.ReconcileRoots(journal, graphStores, named, "execution-reconcile")
+		if _, _, err := index.ReconcileRoots(journal, graphStores, named, "execution-reconcile"); err != nil {
+			t.Fatalf("ReconcileRoots: %v", err)
+		}
 	}
 	if journal.fullReads != 1 {
 		t.Fatalf("8 ticks with named roots cost %d full journal read(s), budget 1 — at maintainer-city's measured 69.7s per full read that is %v of tick time",
@@ -248,8 +258,8 @@ func TestCompletionsDeltaJournalReadBudgetWithNamedRoots(t *testing.T) {
 	// And not a cheaper journal read either: a warm index reads NOTHING. The
 	// facts it does not emit itself arrive through the journal feed the lane
 	// already tails, which costs the tick nothing at all.
-	if journal.tailReads != 0 || journal.latestSeqs != 0 {
-		t.Fatalf("a warm index issued %d incremental read(s) and %d head read(s), want 0 and 0", journal.tailReads, journal.latestSeqs)
+	if journal.tailReads != 0 || journal.latestSeqs != warmHeadReads {
+		t.Fatalf("a warm index issued %d incremental read(s) and %d head read(s) beyond its warm-up, want 0 and 0", journal.tailReads, journal.latestSeqs-warmHeadReads)
 	}
 
 	// Control: the index is warm, not broken. A root whose step closes AFTER the
@@ -258,8 +268,8 @@ func TestCompletionsDeltaJournalReadBudgetWithNamedRoots(t *testing.T) {
 	fresh, freshBase, freshRoots := budgetCompletionsCorpusOfSize(t, 2)
 	freshJournal := &journalReadCounter{Provider: freshBase}
 	freshIndex := &executionevent.CompletedFactIndex{}
-	first := freshIndex.ReconcileRoots(freshJournal, []beads.GraphStore{{Store: fresh}}, freshRoots[:1], "execution-reconcile")
-	second := freshIndex.ReconcileRoots(freshJournal, []beads.GraphStore{{Store: fresh}}, freshRoots, "execution-reconcile")
+	first, _, _ := freshIndex.ReconcileRoots(freshJournal, []beads.GraphStore{{Store: fresh}}, freshRoots[:1], "execution-reconcile")
+	second, _, _ := freshIndex.ReconcileRoots(freshJournal, []beads.GraphStore{{Store: fresh}}, freshRoots, "execution-reconcile")
 	if first != 1 || second != 1 {
 		t.Fatalf("first pass emitted %d and the second (one more root) emitted %d, want 1 and 1: the warm index must still repair new work and must not repeat old facts", first, second)
 	}
@@ -291,7 +301,9 @@ func TestDeltaPassReadBudgetScalesWithWorkNotWithCorpus(t *testing.T) {
 	for _, corpus := range []int{4, 40} {
 		store, recorder, rootIDs := budgetCompletionsCorpusOfSize(t, corpus)
 		named := rootIDs[:2]
-		executionevent.ReconcileCompletedRoots(recorder, []beads.GraphStore{{Store: store}}, named, "execution-reconcile")
+		if _, _, err := executionevent.ReconcileCompletedRoots(recorder, []beads.GraphStore{{Store: store}}, named, "execution-reconcile"); err != nil {
+			t.Fatalf("ReconcileCompletedRoots: %v", err)
+		}
 		if want := 1 + len(named); store.roundTrips != want {
 			t.Fatalf("completions over a %d-root corpus cost %d round trip(s) for %d named root(s), budget %d",
 				corpus, store.roundTrips, len(named), want)

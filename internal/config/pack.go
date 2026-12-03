@@ -3102,8 +3102,17 @@ func isIgnoredPackRuntimePath(path string) bool {
 	// monorepo roots, opening tens of thousands of files into the
 	// supervisor every dirty reload (gastownhall/gascity#2954). Matches
 	// the existing __pycache__ precedent for Python ecosystems.
+	//
+	// Agent tool state (.omc) and agent scratch space (.scratch) are skipped
+	// at any depth too, because the config watcher (cmd/gc
+	// configWatchIgnoredDirs) ignores them at any depth below a pack root:
+	// churn there must not move the revision without a reload. Only these
+	// two names are matched the same way on both sides. The watcher also
+	// ignores .gc, .beads and .git at any depth, while this list skips them
+	// only at the top of the pack.
 	for _, part := range parts {
-		if part == "__pycache__" || part == "node_modules" {
+		switch part {
+		case "__pycache__", "node_modules", ".omc", ".scratch":
 			return true
 		}
 	}

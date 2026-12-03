@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -723,7 +724,10 @@ func (r *configWatchRegistrar) addPath(root string, recursive bool, done <-chan 
 		if samePath(path, root) {
 			return nil
 		}
-		if path != root && shouldIgnoreConfigWatchEvent(path) {
+		if configWatchInRuntimeDir(path) {
+			return filepath.SkipDir
+		}
+		if rel, err := filepath.Rel(walkRoot, path); err == nil && configWatchIgnoredBelow(rel) {
 			return filepath.SkipDir
 		}
 		r.addOne(path, done)
@@ -820,6 +824,11 @@ func watchConfigTargets(targets []config.WatchTarget, debounceDelay time.Duratio
 		return func() {}
 	}
 	registrar := newConfigWatchRegistrar(watcher, stderr)
+	watchRoots := make([]string, 0, len(targets))
+	for _, target := range targets {
+		watchRoots = append(watchRoots, normalizePathForCompare(target.Path))
+	}
+	inputs := newConfigWatchInputs(targets)
 	attrs := newConfigWatchAttrStamps()
 	for _, target := range targets {
 		attrs.seed(target.Path)
@@ -884,7 +893,12 @@ func watchConfigTargets(targets []config.WatchTarget, debounceDelay time.Duratio
 				if !ok {
 					return
 				}
-				if shouldIgnoreConfigWatchEvent(event.Name) {
+				if shouldIgnoreConfigWatchEvent(watchRoots, event.Name) {
+					continue
+				}
+				if inputs.ignores(event.Name) &&
+					!registrar.isConventionRootCreate(event.Name) &&
+					!registrar.watchesRecursively(event.Name) {
 					continue
 				}
 				if isChmodOnlyConfigWatchEvent(event.Op) {
@@ -1024,19 +1038,155 @@ func (a *configWatchAttrStamps) unchanged(path string) bool {
 	return known && ok && prev == cur
 }
 
-func shouldIgnoreConfigWatchEvent(path string) bool {
-	clean := filepath.Clean(path)
-	if clean == "" || clean == "." {
+// configWatchRuntimeDirs are gc's own state directories (.gc, .beads). Nothing
+// under one is hand-edited config, so a path with one ANYWHERE in it is
+// ignored, the root's ancestors included. That keeps the walk out of imported
+// packs, which are recursive roots under <GC_HOME>/cache/repos (GC_HOME is
+// normally ~/.gc) and legacy .gc/system/packs: a cache directory is keyed by
+// commit and never changes in place (updates arrive through packs.lock at the
+// city root), so watching its tree would cost a descriptor per directory and
+// wake the reloader on runtime writes such as .pyc files.
+var configWatchRuntimeDirs = []string{".gc", ".beads"}
+
+// configWatchIgnoredDirs are directory names whose contents are never config
+// and that churn constantly in a live city: version control (.git), agent tool
+// state (.omc) and agent scratch space (.scratch). They are matched only below
+// a watch target's root, so a city or pack root that itself sits under one (a
+// city built in an agent's .scratch) is watched whole. An event at or below
+// one is dropped, and the recursive walk does not descend into them. Pack
+// hashing (config.isIgnoredPackRuntimePath) skips .omc and .scratch at any
+// depth too, so churn there does not move a pack's revision either.
+var configWatchIgnoredDirs = []string{".git", ".omc", ".scratch"}
+
+// configWatchInRuntimeDir reports whether any component of path is one of
+// configWatchRuntimeDirs.
+func configWatchInRuntimeDir(path string) bool {
+	for _, part := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
+		if slices.Contains(configWatchRuntimeDirs, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// configWatchIgnoredBelow reports whether rel, a path relative to a watch
+// target's root, names an ignored directory or something inside one.
+func configWatchIgnoredBelow(rel string) bool {
+	rel = filepath.Clean(rel)
+	if rel == "." || pathutil.IsOutsideDir(rel) {
 		return false
 	}
-	sepGC := string(filepath.Separator) + ".gc"
-	sepBeads := string(filepath.Separator) + ".beads"
-	return clean == ".gc" ||
-		clean == ".beads" ||
-		strings.HasSuffix(clean, sepGC) ||
-		strings.HasSuffix(clean, sepBeads) ||
-		strings.Contains(clean, sepGC+string(filepath.Separator)) ||
-		strings.Contains(clean, sepBeads+string(filepath.Separator))
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if slices.Contains(configWatchIgnoredDirs, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// shouldIgnoreConfigWatchEvent reports whether path lies in a runtime
+// directory anywhere, or in an ignored directory below the deepest of roots
+// that holds it. roots are the watch targets' paths, already normalized with
+// normalizePathForCompare. Below none of them only the runtime directories
+// count: nothing says which of the path's components are the watch's.
+func shouldIgnoreConfigWatchEvent(roots []string, path string) bool {
+	if configWatchInRuntimeDir(path) {
+		return true
+	}
+	path = normalizePathForCompare(path)
+	holder, below := "", ""
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, path)
+		if err != nil || pathutil.IsOutsideDir(rel) {
+			continue
+		}
+		if len(root) > len(holder) {
+			holder, below = root, rel
+		}
+	}
+	if holder == "" {
+		return false
+	}
+	return configWatchIgnoredBelow(below)
+}
+
+// configWatchInputs answers whether an event in a SHALLOW watch directory names
+// a config input. fsnotify reports every entry of a watched directory, and a
+// city root accumulates files that are not config at all (scratch files, editor
+// swap files, review dumps), so without this filter each of their writes woke
+// the reloader. Only directories whose target listed Inputs are filtered; any
+// other event (recursive pack and convention roots, a file target, a directory
+// with no Inputs) passes this filter. Besides the listed Inputs, a filtered
+// directory counts each name on the path of a declared recursive root, so the
+// creation of a root that did not exist when the watch started still counts.
+// An event that passes this filter is then checked by the second one,
+// configWatchAttrStamps, which drops a bare Chmod that moved none of the
+// file's attributes.
+type configWatchInputs struct {
+	dirs map[string]map[string]struct{}
+}
+
+func newConfigWatchInputs(targets []config.WatchTarget) configWatchInputs {
+	in := configWatchInputs{dirs: make(map[string]map[string]struct{})}
+	for _, target := range targets {
+		if target.Recursive || len(target.Inputs) == 0 {
+			continue
+		}
+		dir := normalizePathForCompare(target.Path)
+		files := in.dirs[dir]
+		if files == nil {
+			files = make(map[string]struct{}, len(target.Inputs))
+			in.dirs[dir] = files
+		}
+		// Keyed by base name under the normalized directory: an input that is
+		// itself a symlink, or one that was just deleted, still matches.
+		for _, file := range target.Inputs {
+			files[filepath.Base(file)] = struct{}{}
+		}
+	}
+	// A directory that is also a recursive root is watched whole.
+	for _, target := range targets {
+		if target.Recursive {
+			delete(in.dirs, normalizePathForCompare(target.Path))
+		}
+	}
+	// A declared recursive root that does not exist yet is not watched, so the
+	// entry that brings it into being is an event in some filtered parent: the
+	// root itself, or the first missing directory on its path. That event must
+	// count, or no reload ever discovers the root. Each name on the root's path
+	// is therefore an input of the filtered directory that holds it.
+	for _, target := range targets {
+		if !target.Recursive {
+			continue
+		}
+		for path := normalizePathForCompare(target.Path); ; {
+			parent := filepath.Dir(path)
+			if parent == path {
+				break
+			}
+			if files, ok := in.dirs[parent]; ok {
+				files[filepath.Base(path)] = struct{}{}
+			}
+			path = parent
+		}
+	}
+	return in
+}
+
+// ignores reports whether path is an entry of a filtered shallow directory that
+// is neither one of its config inputs nor a declared recursive root or an
+// ancestor of one. Convention roots (agents/, formulas/, ...) are handled by
+// the caller, which keeps an event for one even when this reports true.
+func (in configWatchInputs) ignores(path string) bool {
+	if len(in.dirs) == 0 {
+		return false
+	}
+	files, ok := in.dirs[normalizePathForCompare(filepath.Dir(path))]
+	if !ok {
+		return false
+	}
+	_, isInput := files[filepath.Base(filepath.Clean(path))]
+	return !isInput
 }
 
 // reloadResult holds the result of a config reload attempt.

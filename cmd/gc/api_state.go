@@ -987,15 +987,22 @@ func (cs *controllerState) reconcileExecutionCompletions() {
 // on maintainer-city is every tick: 69.7s of a 373s tick, paid to re-derive a
 // set that had not changed (ga-l7jdg). The index is owned by this method — the
 // tick goroutine is its only caller, and the off-tick sweep holds its own.
-func (cs *controllerState) reconcileExecutionCompletionsDelta(rootIDs []string) int {
+//
+// The returned warnings and error are the index warm's (see
+// [executionevent.CompletedFactIndex.ReconcileRoots]); the caller logs them.
+// warmed reports whether the index warm ran: false when no root was named or
+// the controller has no event provider, so a caller tracking warm health does
+// not read a pass that warmed nothing as a success.
+func (cs *controllerState) reconcileExecutionCompletionsDelta(rootIDs []string) (emitted int, warnings []string, warmed bool, err error) {
 	if len(rootIDs) == 0 {
-		return 0
+		return 0, nil, false, nil
 	}
 	ep, graphStores := cs.completionReconcileInputs(runtimePlane)
 	if ep == nil {
-		return 0
+		return 0, nil, false, nil
 	}
-	return cs.completionsDeltaIndex.ReconcileRoots(ep, graphStores, rootIDs, "execution-reconcile")
+	emitted, warnings, err = cs.completionsDeltaIndex.ReconcileRoots(ep, graphStores, rootIDs, "execution-reconcile")
+	return emitted, warnings, true, err
 }
 
 // completionReconcileInputs resolves the journal and the graph-store fan a

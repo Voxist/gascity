@@ -1130,6 +1130,12 @@ func TestPackContentHashRecursiveIgnoresRuntimeDirs(t *testing.T) {
 	writeFile(t, dir, "node_modules/lodash/index.js", "module.exports = {}")
 	writeFile(t, dir, "packages/foo/node_modules/lodash/index.js", "module.exports = {}")
 	writeFile(t, dir, "apps/bar/node_modules/.bun/install-cache.bin", "binary")
+	// Agent tool state and agent scratch space, at any depth: the config
+	// watcher ignores both, so churn there must not move the revision either.
+	writeFile(t, dir, ".omc/state/hud.json", `{"mode":"idle"}`)
+	writeFile(t, dir, ".scratch/session/probe.go", "package scratch")
+	writeFile(t, dir, "prompts/.omc/notepad.md", "notes")
+	writeFile(t, dir, "agents/reviewer/.scratch/draft.md", "draft")
 	h2 := PackContentHashRecursive(fsys.OSFS{}, dir)
 	if h2 != h1 {
 		t.Fatalf("hash changed after runtime output writes: %q vs %q", h1, h2)

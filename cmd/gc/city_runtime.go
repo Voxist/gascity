@@ -2258,7 +2258,28 @@ func (cr *CityRuntime) tickReconcileExecutionCompletions(p *tickPass) bool {
 		phaseStart := time.Now()
 		completionsLane := cr.completionsLaneOf()
 		namedRoots := completionsLane.takePending()
-		emitted := cr.cs.reconcileExecutionCompletionsDelta(namedRoots)
+		emitted, warmWarnings, warmed, warmErr := cr.cs.reconcileExecutionCompletionsDelta(namedRoots)
+		// A warm failure means the pass visited nothing. The next tick that
+		// names a root retries, so the failure is logged when it is news (the
+		// first one, or a changed error) and so is its recovery, not on every
+		// tick. Only a pass that warmed reports either: one that named no root,
+		// or had no event provider, warmed nothing and says nothing.
+		if warmed && completionsLane.noteDeltaWarm(warmErr) {
+			if warmErr != nil {
+				fmt.Fprintf(cr.stderr, "%s: completions delta: journal warm failed: %v; retrying on each tick that names a root\n", cr.logPrefix, warmErr) //nolint:errcheck // best-effort stderr
+			} else {
+				fmt.Fprintf(cr.stderr, "%s: completions delta: journal warm recovered\n", cr.logPrefix) //nolint:errcheck // best-effort stderr
+			}
+		}
+		// A skipped archive degrades the delta index's record without failing
+		// the pass. Name it, as the sweep does for its own index. A failed
+		// warm's warnings are not logged: the failure line covers that pass,
+		// and the retry that succeeds reads, and warns, again.
+		if warmErr == nil {
+			for _, warning := range warmWarnings {
+				fmt.Fprintf(cr.stderr, "%s: completions delta: journal warm: %s\n", cr.logPrefix, warning) //nolint:errcheck // best-effort stderr
+			}
+		}
 		completionFields := map[string]any{
 			"lane":        "delta",
 			"named_roots": len(namedRoots),

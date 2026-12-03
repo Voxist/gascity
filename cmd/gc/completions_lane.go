@@ -93,6 +93,10 @@ type completionsLane struct {
 	// is in force. It never clears the forced latch or the cadence: the sweep
 	// stays owed, only the retry is paced.
 	nextAttemptAt time.Time
+	// deltaWarmErr is the error of the delta pass's last failed warm, or ""
+	// after a warm that succeeded. noteDeltaWarm compares against it so a
+	// failure is logged once, not on every tick that retries it.
+	deltaWarmErr string
 
 	// Per-sweep accumulators. A sweep spans several chunks, so its summary line
 	// has to be assembled across them or it reports one chunk and calls it a
@@ -239,6 +243,21 @@ func (l *completionsLane) noteSweepFailure(now time.Time) {
 	l.nextAttemptAt = now.Add(completionsWarmFailureBackoff)
 }
 
+// noteDeltaWarm records the outcome of a delta pass that warmed its index and
+// reports whether it is news worth a log line: a failure whose error differs
+// from the last one recorded, or the first success after a failure.
+func (l *completionsLane) noteDeltaWarm(err error) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	news := msg != l.deltaWarmErr
+	l.deltaWarmErr = msg
+	return news
+}
+
 // noteSweepChunk folds one chunk into the sweep in progress and, when the chunk
 // completed a full traversal, closes the sweep out: it clears the force latch,
 // advances the cadence, and returns the whole sweep's totals for the summary
@@ -382,12 +401,23 @@ func (cr *CityRuntime) runCompletionsSweepChunk(backstop *executionevent.Complet
 	// stamps from a past wedge) are healed by the per-boot full traversal.
 	backstop.VisitStamped = reason == backstopReasonStartup
 	result := backstop.Pass(ep, graphStores, "execution-reconcile")
+	// A skipped archive degrades the record without failing the chunk. Name it:
+	// the facts it held may be re-emitted once, and the archive needs repair. A
+	// failed warm's warnings are not logged: the failure line below covers the
+	// chunk, and the retry that succeeds reads, and warns, again.
+	if !result.WarmFailed {
+		for _, warning := range result.WarmWarnings {
+			fmt.Fprintf(cr.stderr, "%s: completions sweep: journal warm: %s\n", cr.logPrefix, warning) //nolint:errcheck // best-effort stderr
+		}
+	}
 	if result.WarmFailed {
 		// The chunk read nothing: its idempotency record could not be loaded.
 		// Back the retry off instead of re-issuing the journal read at the
 		// chunk cadence; the sweep debt (forced latch, cadence clock) is kept.
+		// The error is logged so the back-off names its cause, such as an
+		// unreadable journal.
 		lane.noteSweepFailure(time.Now())
-		fmt.Fprintf(cr.stderr, "%s: completions sweep: journal warm failed; retrying in %s\n", cr.logPrefix, completionsWarmFailureBackoff) //nolint:errcheck // best-effort stderr
+		fmt.Fprintf(cr.stderr, "%s: completions sweep: journal warm failed: %v; retrying in %s\n", cr.logPrefix, result.WarmErr, completionsWarmFailureBackoff) //nolint:errcheck // best-effort stderr
 		return result
 	}
 	// A store the traversal could not list is skipped so one dark store cannot
