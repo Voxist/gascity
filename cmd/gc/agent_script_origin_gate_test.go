@@ -62,6 +62,17 @@ func TestAgentScriptTreatsGatedExitCodeAsNoWork(t *testing.T) {
 		t.Fatal("exit 3 without any origin-gate refusal was classified as no-work; " +
 			"the gated reading must require the refusal on stderr")
 	}
+	// The refusal makes exit 3 the empty turn only when the rest of stderr
+	// passes the same line checks as exit 1: a gated seat whose own store read
+	// also failed, or that printed an unexplained error, is a hook failure.
+	refusal := hookWorkQueryDiagPrefix + originGateRefusalSample + "\n"
+	if agentScriptHookExitIsNoWork(hookExitPoolTierGated, "", refusal+bdWarningStderrSample) {
+		t.Fatal("exit 3 with the refusal AND a store-unavailable line was classified as no-work; " +
+			"a gated seat whose store read failed reports a quiet empty turn instead of \"gc hook failed\"")
+	}
+	if agentScriptHookExitIsNoWork(hookExitPoolTierGated, "", refusal+"gc hook: running work query: exit status 1\n") {
+		t.Fatal("exit 3 with the refusal AND an unexpected non-diagnostic line was classified as no-work")
+	}
 }
 
 // mysqlDriverChatterSample is the shape of benign stderr a federated city's bd

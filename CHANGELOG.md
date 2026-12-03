@@ -82,6 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading Notes
 
+- **Plain `gc hook` exits 3, not 1, when the session-origin gate refused the
+  routed pool tier (vc-0sub S1).** A named or manual seat whose origin the
+  gate keeps out of the pool's routed demand still prints `[]` and the
+  refusal on stderr, but its exit code now says "routed work was not
+  considered" rather than "the queue is empty", so a caller that discards
+  stderr can tell the two apart. A script that tests `[ $? -eq 1 ]` for no
+  work now sees 3 on such a seat and should treat 3 as an empty answer that
+  is not a drain verdict. Exits 0 (work found) and 2 (the work query failed)
+  are unchanged, and `gc hook --claim` keeps its exit-1 drain contract.
+
 - **`gc import status --json` reports bundled packs at their canonical pin
   as kind `builtin`, not `remote` (vp-fkrl).** Before, every git-backed
   import had kind `remote`. Now a bundled pack (core, bd, dolt, gastown,

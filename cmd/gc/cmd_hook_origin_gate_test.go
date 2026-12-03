@@ -237,7 +237,6 @@ func TestHookDiscoveryExitCodeRewritesOnlyGatedEmpty(t *testing.T) {
 		{"plain empty stays exit 1", 1, false, 1},
 		{"work found wins over the refusal flag", 0, true, 0},
 		{"store unavailable wins", 2, true, 2},
-		{"failed read stays exit 1 shape", 1, true, hookExitPoolTierGated},
 		{"arbitrary failure passes through", 124, false, 124},
 	}
 	for _, tc := range cases {

@@ -2183,9 +2183,10 @@ const hookWorkQueryDiagPrefix = "gc hook: work_query (exit 0) stderr: "
 // (vc-0sub S1). Without it, a gated empty answer exits 1 like a drained
 // queue, and the two differ only in stderr text, which the role templates'
 // own startup idiom discards (`gc hook 2>/dev/null`). The exit code is the
-// one channel a stderr-discarding caller still sees. Stdout stays the empty JSON array vc-ozanp5 pinned, and the
-// claim door keeps its drain contract: 3 is produced only by the discovery
-// path, only on exit 1, and only when the gate actually refused.
+// one channel a stderr-discarding caller still sees. Stdout stays the empty
+// JSON array vc-ozanp5 pinned, and the claim door keeps its drain contract: 3
+// is produced only by the discovery path, only on exit 1, and only when the
+// gate actually refused.
 const hookExitPoolTierGated = 3
 
 // hookDiscoveryExitCode rewrites a discovery-door exit for the gated case: an
