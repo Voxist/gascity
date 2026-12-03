@@ -2481,12 +2481,17 @@ func TestHealthScriptQuarantineCompactorEnabledDiscriminator(t *testing.T) {
 		wantNull(t, got, out, "gc order list output is not an order list")
 	})
 
-	t.Run("human row notes a disabled compactor as inert", func(t *testing.T) {
+	// The marker still blocks `gc dolt compact` when the scheduled compactor is
+	// off, so the note must not call the quarantine inert.
+	t.Run("human row notes a disabled compactor without calling the marker inert", func(t *testing.T) {
 		root, env := healthScriptQuarantineCompactorEnv(t,
 			fakeGCOrderList(`{"ok":true,"orders":[{"name":"mol-dog-compactor","enabled":false}]}`))
 		line := quarantineLine(t, root, env)
-		if !strings.HasSuffix(line, " [inert: mol-dog-compactor disabled]") {
-			t.Errorf("quarantine row = %q, want the inert note for a disabled compactor", line)
+		if !strings.HasSuffix(line, " [scheduled compactor off; marker still blocks gc dolt compact]") {
+			t.Errorf("quarantine row = %q, want the compactor-off note for a disabled compactor", line)
+		}
+		if strings.Contains(line, "inert") {
+			t.Errorf("quarantine row = %q, must not call a marker that still blocks gc dolt compact inert", line)
 		}
 	})
 

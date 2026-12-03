@@ -570,8 +570,10 @@ fi
 # Three states: true, false (disabled, or no mol-dog-compactor order
 # registered), and null when the probe cannot tell — gc missing, gc failing
 # or exceeding the bound, or output that is not an order list. Unknown is
-# never reported as false: an "inert" label on a quarantine that is in fact
-# protecting a database invites an operator to clear it. The bound is the
+# never reported as false: a "compactor off" note on a quarantine the
+# scheduled compactor is in fact honouring invites an operator to clear it.
+# False still leaves the marker in force: `gc dolt compact` reads it too, so a
+# manual run or a re-enabled compactor stays blocked. The bound is the
 # rig-list one, which absorbs a slow-but-healthy gc on a busy host.
 compactor_enabled=null
 if [ "$quarantine_count" -gt 0 ] && command -v gc >/dev/null 2>&1; then
@@ -885,7 +887,7 @@ if [ "$quarantine_count" -gt 0 ]; then
   echo "Compaction quarantine: $quarantine_count (auto-GC blocked)"
   case "$compactor_enabled" in
     true) compactor_note="" ;;
-    false) compactor_note=" [inert: mol-dog-compactor disabled]" ;;
+    false) compactor_note=" [scheduled compactor off; marker still blocks gc dolt compact]" ;;
     *) compactor_note=" [mol-dog-compactor state unknown]" ;;
   esac
   echo "$quarantine_list" | while IFS='|' read -r q_db q_reason q_age_sec; do
