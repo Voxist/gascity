@@ -93,6 +93,10 @@ type completionsLane struct {
 	// is in force. It never clears the forced latch or the cadence: the sweep
 	// stays owed, only the retry is paced.
 	nextAttemptAt time.Time
+	// deltaWarmErr is the error of the delta pass's last failed warm, or ""
+	// after a warm that succeeded. noteDeltaWarm compares against it so a
+	// failure is logged once, not on every tick that retries it.
+	deltaWarmErr string
 
 	// Per-sweep accumulators. A sweep spans several chunks, so its summary line
 	// has to be assembled across them or it reports one chunk and calls it a
@@ -237,6 +241,21 @@ func (l *completionsLane) noteSweepFailure(now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.nextAttemptAt = now.Add(completionsWarmFailureBackoff)
+}
+
+// noteDeltaWarm records the outcome of a delta pass that warmed its index and
+// reports whether it is news worth a log line: a failure whose error differs
+// from the last one recorded, or the first success after a failure.
+func (l *completionsLane) noteDeltaWarm(err error) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	news := msg != l.deltaWarmErr
+	l.deltaWarmErr = msg
+	return news
 }
 
 // noteSweepChunk folds one chunk into the sweep in progress and, when the chunk

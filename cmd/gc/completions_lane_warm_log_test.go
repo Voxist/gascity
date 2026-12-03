@@ -118,3 +118,34 @@ func TestCompletionsDeltaNamesASkippedArchive(t *testing.T) {
 		t.Fatalf("delta pass logged %q, want a warm warning naming %s", got, name)
 	}
 }
+
+// TestCompletionsDeltaLogsAWarmFailureOnceAndItsRecovery: a delta pass whose
+// index cannot warm visits nothing, and that has to be said, but the tick
+// retries on every pass that names a root, so the failure is named once (and
+// again only if the error changes) and its recovery once.
+func TestCompletionsDeltaLogsAWarmFailureOnceAndItsRecovery(t *testing.T) {
+	var stderr bytes.Buffer
+	cs := &controllerState{
+		cfg:           &config.City{Workspace: config.Workspace{Name: "test-city"}},
+		cityBeadStore: beads.NewMemStore(),
+		eventProv:     events.NewFailFake(),
+	}
+	cr := &CityRuntime{cityName: "test-city", cityPath: t.TempDir(), cfg: cs.cfg, cs: cs, logPrefix: "gc", stderr: &stderr}
+	tick := func() {
+		cr.completionsLaneOf().observe(events.Event{Type: events.ExecutionStepCompleted, RunID: "gcg-named"})
+		cr.tickReconcileExecutionCompletions(&tickPass{})
+	}
+
+	tick()
+	tick()
+	if n := strings.Count(stderr.String(), "completions delta: journal warm failed: "); n != 1 {
+		t.Fatalf("two failing ticks logged the warm failure %d time(s), want 1; stderr=%q", n, stderr.String())
+	}
+
+	cs.eventProv = events.NewFake()
+	tick()
+	tick()
+	if n := strings.Count(stderr.String(), "completions delta: journal warm recovered"); n != 1 {
+		t.Fatalf("two healthy ticks after a failure logged the recovery %d time(s), want 1; stderr=%q", n, stderr.String())
+	}
+}

@@ -152,7 +152,7 @@ func TestReconcileCompletedRootsTouchesOnlyEventNamedRoots(t *testing.T) {
 	graph := &countingGraphStore{Store: backing}
 	recorder := events.NewFake()
 	named := []string{rootIDs[3]}
-	emitted, _ := ReconcileCompletedRoots(recorder, []beads.GraphStore{{Store: graph}}, named, "execution-reconcile")
+	emitted, _, _ := ReconcileCompletedRoots(recorder, []beads.GraphStore{{Store: graph}}, named, "execution-reconcile")
 	if emitted != 1 {
 		t.Fatalf("delta emitted %d fact(s) for 1 named root, want 1", emitted)
 	}
@@ -182,7 +182,7 @@ func TestReconcileCompletedRootsWithNoNamedRootsReadsNothing(t *testing.T) {
 	graph := &countingGraphStore{Store: backing}
 	provider := &countingEventProvider{Provider: events.NewFake()}
 
-	if got, _ := ReconcileCompletedRoots(provider, []beads.GraphStore{{Store: graph}}, nil, "execution-reconcile"); got != 0 {
+	if got, _, _ := ReconcileCompletedRoots(provider, []beads.GraphStore{{Store: graph}}, nil, "execution-reconcile"); got != 0 {
 		t.Fatalf("delta with no named roots emitted %d, want 0", got)
 	}
 	if graph.reads() != 0 {
@@ -192,7 +192,7 @@ func TestReconcileCompletedRootsWithNoNamedRootsReadsNothing(t *testing.T) {
 		t.Fatalf("delta with no named roots issued %d journal read(s), want 0", provider.listCalls)
 	}
 	// Control: naming a root makes the same call read both.
-	if got, _ := ReconcileCompletedRoots(provider, []beads.GraphStore{{Store: graph}}, []string{root.ID}, "execution-reconcile"); got != 0 {
+	if got, _, _ := ReconcileCompletedRoots(provider, []beads.GraphStore{{Store: graph}}, []string{root.ID}, "execution-reconcile"); got != 0 {
 		t.Fatalf("delta over an open step emitted %d, want 0", got)
 	}
 	if graph.reads() == 0 || provider.listCalls == 0 {
@@ -223,7 +223,7 @@ func TestReconcileCompletedBackstopHealsAStrandedCloseTheDeltaCannotSee(t *testi
 	stores := []beads.GraphStore{{Store: backing}}
 
 	// No event named the root, so the delta lane has nothing to pass in.
-	if got, _ := ReconcileCompletedRoots(recorder, stores, nil, "execution-reconcile"); got != 0 {
+	if got, _, _ := ReconcileCompletedRoots(recorder, stores, nil, "execution-reconcile"); got != 0 {
 		t.Fatalf("delta emitted %d for an unannounced close, want 0", got)
 	}
 	if got := ReconcileCompletedStores(recorder, stores, "execution-reconcile"); got != 1 {
@@ -233,7 +233,7 @@ func TestReconcileCompletedBackstopHealsAStrandedCloseTheDeltaCannotSee(t *testi
 		t.Fatalf("second backstop emitted %d, want 0 (not idempotent)", got)
 	}
 	// And the delta lane agrees with the journal the backstop wrote.
-	if got, _ := ReconcileCompletedRoots(recorder, stores, []string{root.ID}, "execution-reconcile"); got != 0 {
+	if got, _, _ := ReconcileCompletedRoots(recorder, stores, []string{root.ID}, "execution-reconcile"); got != 0 {
 		t.Fatalf("delta after the backstop emitted %d, want 0", got)
 	}
 }

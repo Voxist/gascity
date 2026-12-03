@@ -518,7 +518,9 @@ func TestCompletionFactIndexWiringAbsorbsAndInvalidates(t *testing.T) {
 	stores := []beads.GraphStore{{Store: graph}}
 
 	// Warm the index against an empty corpus so Absorb has somewhere to land.
-	cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{"gcg-absent"}, "execution-reconcile")
+	if _, _, err := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{"gcg-absent"}, "execution-reconcile"); err != nil {
+		t.Fatalf("ReconcileRoots: %v", err)
+	}
 
 	root, err := graph.Create(beads.Bead{Metadata: map[string]string{
 		beadmeta.KindMetadataKey:            beadmeta.KindWorkflow,
@@ -553,14 +555,14 @@ func TestCompletionFactIndexWiringAbsorbsAndInvalidates(t *testing.T) {
 	}
 	journal.Record(fact)
 	cr.absorbCompletionFact(fact)
-	if emitted, _ := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{root.ID}, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{root.ID}, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the pass emitted %d duplicate fact(s) for a close the feed already named", emitted)
 	}
 
 	// Control: an index whose feed declared a gap rebuilds — and still refuses
 	// the duplicate, because the rebuild reads the journal the fact is in.
 	cr.invalidateCompletionFacts()
-	if emitted, _ := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{root.ID}, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := cs.completionsDeltaIndex.ReconcileRoots(journal, stores, []string{root.ID}, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the rebuilt index emitted %d duplicate fact(s)", emitted)
 	}
 	// Second control: the hooks are nil-safe on a runtime with no controller

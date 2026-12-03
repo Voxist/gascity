@@ -34,7 +34,7 @@ func TestCompletedFactIndexRewarmReadsOnlyTheJournalTail(t *testing.T) {
 	stores := []beads.GraphStore{{Store: store}}
 	var index CompletedFactIndex
 
-	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 1 {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 1 {
 		t.Fatalf("first pass emitted %d fact(s), want 1", emitted)
 	}
 	if len(journal.filters) == 0 {
@@ -49,7 +49,7 @@ func TestCompletedFactIndexRewarmReadsOnlyTheJournalTail(t *testing.T) {
 	// emitted after it), so its high-water is legitimately zero and this read
 	// starts at zero. It is the read that establishes the high-water.
 	index.Invalidate()
-	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the re-derived index emitted %d duplicate fact(s)", emitted)
 	}
 	if len(journal.filters) <= coldReads {
@@ -60,7 +60,7 @@ func TestCompletedFactIndexRewarmReadsOnlyTheJournalTail(t *testing.T) {
 	// Steady state: every re-derivation after a successful read resumes at the
 	// high-water. This is the read that repeats for the life of the process.
 	index.Invalidate()
-	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("the steady-state re-derivation emitted %d duplicate fact(s)", emitted)
 	}
 	if len(journal.filters) <= warmReads {
@@ -83,21 +83,25 @@ func TestCompletedFactIndexWarmErrorKeepsSetAndHighWater(t *testing.T) {
 	stores := []beads.GraphStore{{Store: store}}
 	var index CompletedFactIndex
 
-	if emitted, _ := index.ReconcileRoots(good, stores, rootIDs, "execution-reconcile"); emitted != 1 {
+	if emitted, _, _ := index.ReconcileRoots(good, stores, rootIDs, "execution-reconcile"); emitted != 1 {
 		t.Fatalf("seed pass emitted %d fact(s), want 1", emitted)
 	}
 	// Establish the high-water: this re-read sees the fact the seed pass
 	// recorded, so every read after it can resume.
 	index.Invalidate()
-	if emitted, _ := index.ReconcileRoots(good, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(good, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("high-water pass emitted %d duplicate fact(s)", emitted)
 	}
 	index.Invalidate()
-	if emitted, _ := index.ReconcileRoots(events.NewFailFake(), stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	emitted, _, err := index.ReconcileRoots(events.NewFailFake(), stores, rootIDs, "execution-reconcile")
+	if emitted != 0 {
 		t.Fatalf("emitted %d fact(s) over an unreadable journal, want 0", emitted)
 	}
+	if err == nil {
+		t.Fatal("ReconcileRoots over an unreadable journal returned no error: the caller cannot tell the pass visited nothing")
+	}
 	readsBefore := len(good.filters)
-	if emitted, _ := index.ReconcileRoots(good, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(good, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("post-error pass emitted %d duplicate fact(s); the error dropped the set", emitted)
 	}
 	for _, f := range good.filters[readsBefore:] {

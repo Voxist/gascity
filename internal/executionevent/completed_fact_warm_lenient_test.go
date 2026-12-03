@@ -113,7 +113,7 @@ func TestCompletedFactIndexHighWaterIsTheReadsReach(t *testing.T) {
 	var index CompletedFactIndex
 
 	// The cold pass reads an empty journal and emits the one fact (seq 1).
-	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 1 {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 1 {
 		t.Fatalf("cold pass emitted %d fact(s), want 1", emitted)
 	}
 	// Then the journal moves on with events that are not completion facts.
@@ -128,14 +128,14 @@ func TestCompletedFactIndexHighWaterIsTheReadsReach(t *testing.T) {
 
 	// This re-derivation reads up to the head; its newest FACT is still seq 1.
 	index.Invalidate()
-	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("re-derivation emitted %d duplicate fact(s)", emitted)
 	}
 
 	// So the next one must resume at the head, not at the last fact.
 	index.Invalidate()
 	before := len(journal.filters)
-	if emitted, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
+	if emitted, _, _ := index.ReconcileRoots(journal, stores, rootIDs, "execution-reconcile"); emitted != 0 {
 		t.Fatalf("tail re-derivation emitted %d duplicate fact(s)", emitted)
 	}
 	if len(journal.filters) <= before {
@@ -161,9 +161,9 @@ func TestCompletedFactIndexReconcileRootsReturnsWarmWarnings(t *testing.T) {
 
 	store, rootIDs, _ := completionCorpus(t, 1)
 	var index CompletedFactIndex
-	emitted, warnings := index.ReconcileRoots(journal, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile")
-	if emitted != 1 {
-		t.Fatalf("ReconcileRoots emitted %d fact(s), want 1: the archive is skipped, not fatal", emitted)
+	emitted, warnings, err := index.ReconcileRoots(journal, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile")
+	if err != nil || emitted != 1 {
+		t.Fatalf("ReconcileRoots = %d fact(s), err %v; want 1: the archive is skipped, not fatal", emitted, err)
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], truncated) {
 		t.Fatalf("ReconcileRoots warnings = %q, want exactly one naming %s", warnings, truncated)
@@ -187,9 +187,9 @@ func TestCompletedFactIndexWarmWarnsWhenTheJournalHeadIsUnreadable(t *testing.T)
 	store, rootIDs, _ := completionCorpus(t, 1)
 	journal := latestSeqFailingJournal{Provider: events.NewFake()}
 	var index CompletedFactIndex
-	emitted, warnings := index.ReconcileRoots(journal, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile")
-	if emitted != 1 {
-		t.Fatalf("ReconcileRoots emitted %d fact(s), want 1: an unreadable head must not fail the warm", emitted)
+	emitted, warnings, err := index.ReconcileRoots(journal, []beads.GraphStore{{Store: store}}, rootIDs, "execution-reconcile")
+	if err != nil || emitted != 1 {
+		t.Fatalf("ReconcileRoots = %d fact(s), err %v; want 1: an unreadable head must not fail the warm", emitted, err)
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "head unreadable") {
 		t.Fatalf("ReconcileRoots warnings = %q, want one carrying the LatestSeq error", warnings)

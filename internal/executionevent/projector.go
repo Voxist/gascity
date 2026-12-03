@@ -554,8 +554,8 @@ func ReconcileCompletedStores(recorder events.Provider, graphStores []beads.Grap
 // It is the one-shot entry point. A caller on the tick holds a
 // [CompletedFactIndex] and calls [CompletedFactIndex.ReconcileRoots] instead, so
 // the journal read is paid once per process rather than once per pass. The
-// returned warnings are [CompletedFactIndex.ReconcileRoots]'s.
-func ReconcileCompletedRoots(recorder events.Provider, graphStores []beads.GraphStore, rootIDs []string, actor string) (int, []string) {
+// returned warnings and error are [CompletedFactIndex.ReconcileRoots]'s.
+func ReconcileCompletedRoots(recorder events.Provider, graphStores []beads.GraphStore, rootIDs []string, actor string) (int, []string, error) {
 	return (&CompletedFactIndex{}).ReconcileRoots(recorder, graphStores, rootIDs, actor)
 }
 
@@ -700,14 +700,16 @@ func (idx *CompletedFactIndex) Invalidate() {
 //
 // The returned warnings are the warm's: archives the journal read skipped as
 // unreadable, and a journal head that could not be read. The pass still ran;
-// the caller logs them, or the record silently lacks what they name.
-func (idx *CompletedFactIndex) ReconcileRoots(recorder events.Provider, graphStores []beads.GraphStore, rootIDs []string, actor string) (int, []string) {
+// the caller logs them, or the record silently lacks what they name. A
+// non-nil error means the warm failed and the pass visited nothing: emitting
+// without the record would duplicate recovery facts. The next call retries.
+func (idx *CompletedFactIndex) ReconcileRoots(recorder events.Provider, graphStores []beads.GraphStore, rootIDs []string, actor string) (int, []string, error) {
 	if recorder == nil || len(rootIDs) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	warnings, err := idx.warm(recorder)
 	if err != nil {
-		return 0, warnings
+		return 0, warnings, fmt.Errorf("warming the completion fact index: %w", err)
 	}
 	emitted := 0
 	for _, graphStore := range graphStores {
@@ -727,7 +729,7 @@ func (idx *CompletedFactIndex) ReconcileRoots(recorder events.Provider, graphSto
 		sort.Slice(roots, func(i, j int) bool { return roots[i].ID < roots[j].ID })
 		emitted += reconcileRoots(recorder, graphStore, roots, idx, actor)
 	}
-	return emitted, warnings
+	return emitted, warnings, nil
 }
 
 // warm loads the set from the journal when it is cold. A nil error means the
@@ -735,10 +737,10 @@ func (idx *CompletedFactIndex) ReconcileRoots(recorder events.Provider, graphSto
 // without the record would duplicate recovery facts, and a later pass retries.
 //
 // The returned warnings name archives the read skipped as unreadable (a
-// truncated .gz) and a journal head (LatestSeq) that could not be read. A skipped archive degrades the record rather than failing
-// it: a fail-fast read over a permanently truncated archive can never succeed,
-// so failing would stop the lane for good and re-read the whole history on
-// every retry. The cost of the skip is that a fact only that archive held may
+// truncated .gz) and a journal head (LatestSeq) that could not be read. A
+// skipped archive degrades the record rather than failing it: a fail-fast
+// read over a permanently truncated archive can never succeed, so failing
+// would stop the lane for good and re-read the whole history on every retry. The cost of the skip is that a fact only that archive held may
 // be re-emitted once as a duplicate recovery fact, which is a correct
 // restatement of a real close.
 func (idx *CompletedFactIndex) warm(recorder events.Provider) ([]string, error) {
