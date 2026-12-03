@@ -1526,6 +1526,7 @@ go_test(
         "cmd_provider_credentials_test.go",
         "cmd_provider_test.go",
         "cmd_ready_bd_status_inventory_test.go",
+        "cmd_ready_fields_test.go",
         "cmd_ready_test.go",
         "cmd_register_test.go",
         "cmd_registry_requests_test.go",
