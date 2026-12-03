@@ -18,6 +18,7 @@ go_test(
     name = "executionevent_test",
     srcs = [
         "completed_fact_index_test.go",
+        "completed_fact_warm_lenient_test.go",
         "completed_fact_warm_tail_test.go",
         "completion_converged_stamp_test.go",
         "completion_sweep_path_test.go",
