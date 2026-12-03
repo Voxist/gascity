@@ -883,10 +883,10 @@ func TestWatchConfigDirs_CityRootIgnoresRuntimeTraceWrites(t *testing.T) {
 	}
 	legacyTraceFile := filepath.Join(dir, "control-dispatcher-trace.log")
 
-	if !shouldIgnoreConfigWatchEvent(traceFile) {
+	if !shouldIgnoreConfigWatchEvent([]string{normalizePathForCompare(dir)}, traceFile) {
 		t.Fatalf("shouldIgnoreConfigWatchEvent(%q) = false, want true", traceFile)
 	}
-	if shouldIgnoreConfigWatchEvent(legacyTraceFile) {
+	if shouldIgnoreConfigWatchEvent([]string{normalizePathForCompare(dir)}, legacyTraceFile) {
 		t.Fatalf("shouldIgnoreConfigWatchEvent(%q) = true, want false", legacyTraceFile)
 	}
 

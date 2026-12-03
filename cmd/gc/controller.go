@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -723,7 +724,7 @@ func (r *configWatchRegistrar) addPath(root string, recursive bool, done <-chan 
 		if samePath(path, root) {
 			return nil
 		}
-		if path != root && shouldIgnoreConfigWatchEvent(path) {
+		if rel, err := filepath.Rel(walkRoot, path); err == nil && configWatchIgnoredBelow(rel) {
 			return filepath.SkipDir
 		}
 		r.addOne(path, done)
@@ -820,6 +821,10 @@ func watchConfigTargets(targets []config.WatchTarget, debounceDelay time.Duratio
 		return func() {}
 	}
 	registrar := newConfigWatchRegistrar(watcher, stderr)
+	watchRoots := make([]string, 0, len(targets))
+	for _, target := range targets {
+		watchRoots = append(watchRoots, normalizePathForCompare(target.Path))
+	}
 	inputs := newConfigWatchInputs(targets)
 	attrs := newConfigWatchAttrStamps()
 	for _, target := range targets {
@@ -885,7 +890,7 @@ func watchConfigTargets(targets []config.WatchTarget, debounceDelay time.Duratio
 				if !ok {
 					return
 				}
-				if shouldIgnoreConfigWatchEvent(event.Name) {
+				if shouldIgnoreConfigWatchEvent(watchRoots, event.Name) {
 					continue
 				}
 				if inputs.ignores(event.Name) &&
@@ -1035,23 +1040,49 @@ func (a *configWatchAttrStamps) unchanged(path string) bool {
 // state (.omc) and agent scratch space (.scratch). An event at or below any of
 // them is dropped, and the recursive walk does not descend into them. Each one
 // churns constantly in a live city, so without this every git operation and
-// every scratch write woke the reloader.
+// every scratch write woke the reloader. Only the part of a path below its
+// watch target's root is matched: a city or pack root that itself sits under
+// such a name (a city built in an agent's .scratch) is watched whole.
+// Pack hashing (config.isIgnoredPackRuntimePath) skips .omc and .scratch at
+// any depth too, so churn there does not move a pack's revision either.
 var configWatchIgnoredDirs = []string{".gc", ".beads", ".git", ".omc", ".scratch"}
 
-func shouldIgnoreConfigWatchEvent(path string) bool {
-	clean := filepath.Clean(path)
-	if clean == "" || clean == "." {
+// configWatchIgnoredBelow reports whether rel, a path relative to a watch
+// target's root, names an ignored directory or something inside one.
+func configWatchIgnoredBelow(rel string) bool {
+	rel = filepath.Clean(rel)
+	if rel == "." || pathutil.IsOutsideDir(rel) {
 		return false
 	}
-	sep := string(filepath.Separator)
-	for _, name := range configWatchIgnoredDirs {
-		if clean == name ||
-			strings.HasSuffix(clean, sep+name) ||
-			strings.Contains(clean, sep+name+sep) {
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if slices.Contains(configWatchIgnoredDirs, part) {
 			return true
 		}
 	}
 	return false
+}
+
+// shouldIgnoreConfigWatchEvent reports whether path lies in an ignored
+// directory below the deepest of roots that holds it. roots are the watch
+// targets' paths, already normalized with normalizePathForCompare. A path
+// below none of them is not ignored: nothing says which of its components are
+// the watch's.
+func shouldIgnoreConfigWatchEvent(roots []string, path string) bool {
+	path = normalizePathForCompare(path)
+	holder, below := "", ""
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, path)
+		if err != nil || pathutil.IsOutsideDir(rel) {
+			continue
+		}
+		if len(root) > len(holder) {
+			holder, below = root, rel
+		}
+	}
+	if holder == "" {
+		return false
+	}
+	return configWatchIgnoredBelow(below)
 }
 
 // configWatchInputs answers whether an event in a SHALLOW watch directory names

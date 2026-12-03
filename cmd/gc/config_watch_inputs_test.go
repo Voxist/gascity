@@ -17,6 +17,7 @@ import (
 // by path component, so look-alikes such as .gitignore or .github still count.
 func TestShouldIgnoreConfigWatchEventIgnoresVCSAgentAndScratchDirs(t *testing.T) {
 	root := filepath.Join(string(filepath.Separator), "city")
+	roots := []string{normalizePathForCompare(root)}
 	for _, path := range []string{
 		filepath.Join(root, ".git"),
 		filepath.Join(root, ".git", "index.lock"),
@@ -27,7 +28,7 @@ func TestShouldIgnoreConfigWatchEventIgnoresVCSAgentAndScratchDirs(t *testing.T)
 		filepath.Join(root, ".gc", "events.jsonl"),
 		filepath.Join(root, ".beads", "issues.jsonl"),
 	} {
-		if !shouldIgnoreConfigWatchEvent(path) {
+		if !shouldIgnoreConfigWatchEvent(roots, path) {
 			t.Errorf("shouldIgnoreConfigWatchEvent(%q) = false, want true", path)
 		}
 	}
@@ -38,8 +39,37 @@ func TestShouldIgnoreConfigWatchEventIgnoresVCSAgentAndScratchDirs(t *testing.T)
 		filepath.Join(root, ".scratchpad.toml"),
 		filepath.Join(root, "agents", "mayor", "prompt.md"),
 	} {
-		if shouldIgnoreConfigWatchEvent(path) {
+		if shouldIgnoreConfigWatchEvent(roots, path) {
 			t.Errorf("shouldIgnoreConfigWatchEvent(%q) = true, want false", path)
+		}
+	}
+}
+
+// TestShouldIgnoreConfigWatchEventMatchesOnlyBelowTheRoot: an ignored name
+// among a root's own ancestors says nothing about the root's contents. Below
+// the root the names still count, and a nested root is judged from itself.
+func TestShouldIgnoreConfigWatchEventMatchesOnlyBelowTheRoot(t *testing.T) {
+	city := filepath.Join(string(filepath.Separator), "work", ".scratch", "session", "city")
+	pack := filepath.Join(city, "packs", "shared")
+	roots := []string{normalizePathForCompare(city), normalizePathForCompare(pack)}
+	for _, path := range []string{
+		city,
+		filepath.Join(city, "city.toml"),
+		filepath.Join(pack, "agents", "reviewer", "prompt.md"),
+		filepath.Join(string(filepath.Separator), "elsewhere", ".git", "HEAD"),
+	} {
+		if shouldIgnoreConfigWatchEvent(roots, path) {
+			t.Errorf("shouldIgnoreConfigWatchEvent(%q) = true, want false", path)
+		}
+	}
+	for _, path := range []string{
+		filepath.Join(city, ".git", "index.lock"),
+		filepath.Join(city, ".scratch", "notes.md"),
+		filepath.Join(pack, ".omc", "state.json"),
+		filepath.Join(pack, "agents", ".scratch", "draft.md"),
+	} {
+		if !shouldIgnoreConfigWatchEvent(roots, path) {
+			t.Errorf("shouldIgnoreConfigWatchEvent(%q) = false, want true", path)
 		}
 	}
 }
@@ -214,4 +244,57 @@ func TestWatchConfigDirs_CreatingDeclaredPackRootUnderFilteredCityRootPokes(t *t
 	if !dirty.Load() {
 		t.Fatalf("dirty flag not set after the declared pack root was created; stderr=%q", stderr.String())
 	}
+}
+
+// TestWatchConfigDirs_RootUnderIgnoredAncestorIsWatched: the ignored names
+// (.git, .omc, .scratch, .gc, .beads) count only below a watch target's root.
+// A city whose own directory sits under one of them, such as a city an agent
+// built in its scratch space, must still reload on its config and still watch
+// the subdirectories of its pack roots.
+func TestWatchConfigDirs_RootUnderIgnoredAncestorIsWatched(t *testing.T) {
+	city := filepath.Join(t.TempDir(), ".scratch", "session", "city")
+	nested := filepath.Join(city, "packs", "shared", "agents", "reviewer")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", nested, err)
+	}
+	tomlPath := filepath.Join(city, "city.toml")
+	if err := os.WriteFile(tomlPath, []byte("[workspace]\nname = \"test\"\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(city.toml): %v", err)
+	}
+
+	var dirty atomic.Bool
+	pokeCh := make(chan struct{}, 1)
+	var stderr bytes.Buffer
+	cleanup := watchConfigTargets([]config.WatchTarget{
+		{Path: city, DiscoverConventions: true, Inputs: []string{tomlPath}},
+		{Path: filepath.Join(city, "packs", "shared"), Recursive: true},
+	}, testConfigDebounce, &dirty, newLegacyWake(pokeCh, nil), &stderr)
+	defer cleanup()
+
+	drain := func() {
+		select {
+		case <-pokeCh:
+		default:
+		}
+		dirty.Store(false)
+	}
+	expectPoke := func(what string) {
+		t.Helper()
+		awaitClose(t, pokeCh, "watcher poke after "+what)
+		if !dirty.Load() {
+			t.Fatalf("dirty flag not set after %s; stderr=%q", what, stderr.String())
+		}
+	}
+
+	drain()
+	if err := os.WriteFile(tomlPath, []byte("[workspace]\nname = \"test-v2\"\n"), 0o644); err != nil {
+		t.Fatalf("rewrite city.toml: %v", err)
+	}
+	expectPoke("city.toml was rewritten")
+
+	drain()
+	if err := os.WriteFile(filepath.Join(nested, "prompt.md"), []byte("review\n"), 0o644); err != nil {
+		t.Fatalf("write nested pack file: %v", err)
+	}
+	expectPoke("a file in a pre-existing pack subdirectory was written")
 }
