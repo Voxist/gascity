@@ -2317,6 +2317,205 @@ func TestHealthScriptSurfacesQuarantineInJSON(t *testing.T) {
 	}
 }
 
+// fakeGCOrderList is a fake `gc` script body whose `order list --json`
+// prints orderListJSON and whose every other subcommand fails.
+func fakeGCOrderList(orderListJSON string) string {
+	return fmt.Sprintf(`#!/bin/sh
+if [ "${1:-}" = "order" ] && [ "${2:-}" = "list" ]; then
+  printf '%%s\n' '%s'
+  exit 0
+fi
+exit 1
+`, orderListJSON)
+}
+
+// healthScriptQuarantineCompactorEnv builds the fixture TestHealthScriptQuarantine
+// CompactorEnabledDiscriminator cases share: a city with one quarantined db
+// and a fake `gc` whose script body (gcScript) is the only thing that varies
+// between cases. An empty gcScript installs no gc and restricts PATH to the
+// fake bin dir plus the system directories, so `command -v gc` fails. No live
+// server: lsof/nc/dolt all fail, so the filesystem-only quarantine scan runs
+// in isolation, matching TestHealthScriptSurfacesQuarantineInJSON.
+func healthScriptQuarantineCompactorEnv(t *testing.T, gcScript string) (root string, env []string) {
+	t.Helper()
+	cityPath := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cityPath, ".beads"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cityPath, ".beads", "metadata.json"),
+		[]byte(`{"dolt_database":"hq"}`), 0o644); err != nil {
+		t.Fatalf("write metadata: %v", err)
+	}
+	created := time.Now().UTC().Add(-24 * time.Hour).Format("2006-01-02T15:04:05Z")
+	writeQuarantineMarker(t, cityPath, "hq", "post-flatten table value hash changed with row-count increase", created)
+
+	binDir := t.TempDir()
+	path := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	if gcScript == "" {
+		path = strings.Join([]string{binDir, "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, string(os.PathListSeparator))
+	} else {
+		writeExecutable(t, filepath.Join(binDir, "gc"), gcScript)
+	}
+	lsofEnv := fakeLsofEnv(t, binDir, "#!/bin/sh\nexit 1\n")
+	writeExecutable(t, filepath.Join(binDir, "nc"), "#!/bin/sh\nexit 1\n")
+	writeExecutable(t, filepath.Join(binDir, "dolt"), "#!/bin/sh\nexit 1\n")
+
+	root = repoRoot(t)
+	env = append(filteredEnv("GC_CITY_PATH", "GC_PACK_DIR", "GC_DOLT_HOST", "GC_DOLT_PORT", "GC_DOLT_USER", "GC_DOLT_PASSWORD", "GC_HEALTH_SKIP_ZOMBIE_SCAN", "PATH"),
+		"GC_CITY_PATH="+cityPath,
+		"GC_PACK_DIR="+root,
+		"GC_DOLT_HOST=127.0.0.1",
+		"GC_DOLT_PORT=59997",
+		"GC_DOLT_USER=root",
+		"GC_DOLT_PASSWORD=",
+		"GC_HEALTH_SKIP_ZOMBIE_SCAN=1",
+		"PATH="+path,
+		lsofEnv,
+	)
+	return root, env
+}
+
+// TestHealthScriptQuarantineCompactorEnabledDiscriminator pins vp-y9lk0: a
+// quarantine marker reads identically whether it's (a) a safeguard actively
+// withholding a database from compaction, or (b) a fossil left by a
+// compactor that was deliberately disabled after the marker was written.
+// Both render as a quarantine[] row with a large age_sec, so each row must
+// carry a `compactor_enabled` discriminator resolved from the same
+// order-registration surface `gc order list` reads — never city.toml
+// hand-parsed a second way.
+func TestHealthScriptQuarantineCompactorEnabledDiscriminator(t *testing.T) {
+	// compactorEnabled runs `health --json` and returns the single quarantine
+	// row's compactor_enabled: nil when the field is JSON null (unknown).
+	compactorEnabled := func(t *testing.T, root string, env []string) (*bool, []byte) {
+		t.Helper()
+		out, err := newHealthScriptCmd(root, env, "--json").Output()
+		if err != nil {
+			t.Fatalf("health.sh --json failed: %v\n%s", err, out)
+		}
+		var report struct {
+			Quarantine []struct {
+				CompactorEnabled *bool `json:"compactor_enabled"`
+			} `json:"quarantine"`
+		}
+		if err := json.Unmarshal(out, &report); err != nil {
+			t.Fatalf("parse health JSON: %v\n%s", err, out)
+		}
+		if len(report.Quarantine) != 1 {
+			t.Fatalf("quarantine = %d entries, want 1\n%s", len(report.Quarantine), out)
+		}
+		if !strings.Contains(string(out), `"compactor_enabled":`) {
+			t.Fatalf("quarantine row has no compactor_enabled field:\n%s", out)
+		}
+		return report.Quarantine[0].CompactorEnabled, out
+	}
+	wantBool := func(t *testing.T, got *bool, want bool, out []byte, why string) {
+		t.Helper()
+		if got == nil || *got != want {
+			gotStr := "null"
+			if got != nil {
+				gotStr = fmt.Sprint(*got)
+			}
+			t.Errorf("compactor_enabled = %s, want %v (%s):\n%s", gotStr, want, why, out)
+		}
+	}
+	wantNull := func(t *testing.T, got *bool, out []byte, why string) {
+		t.Helper()
+		if got != nil {
+			t.Errorf("compactor_enabled = %v, want null (%s):\n%s", *got, why, out)
+		}
+	}
+	// quarantineLine runs the human report and returns the quarantine row.
+	// The fixture has no reachable server, so the command exits non-zero;
+	// only the printed row matters here.
+	quarantineLine := func(t *testing.T, root string, env []string) string {
+		t.Helper()
+		out, _ := newHealthScriptCmd(root, env).CombinedOutput()
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(line, "  hq: ") {
+				return line
+			}
+		}
+		t.Fatalf("human output has no quarantine row for hq:\n%s", out)
+		return ""
+	}
+
+	t.Run("compactor disabled reads false (fossil, case b)", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t,
+			fakeGCOrderList(`{"ok":true,"orders":[{"name":"mol-dog-compactor","enabled":false},{"name":"mol-dog-doctor","enabled":true}]}`))
+		got, out := compactorEnabled(t, root, env)
+		wantBool(t, got, false, out, "mol-dog-compactor is disabled")
+	})
+
+	t.Run("compactor absent from registration reads false (fossil, unregistered order)", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t,
+			fakeGCOrderList(`{"ok":true,"orders":[{"name":"mol-dog-doctor","enabled":true}]}`))
+		got, out := compactorEnabled(t, root, env)
+		wantBool(t, got, false, out, "mol-dog-compactor is unregistered, same as disabled")
+	})
+
+	t.Run("compactor enabled reads true (active safeguard, case a)", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t,
+			fakeGCOrderList(`{"ok":true,"orders":[{"name":"mol-dog-compactor","enabled":true}]}`))
+		got, out := compactorEnabled(t, root, env)
+		wantBool(t, got, true, out, "mol-dog-compactor is enabled")
+	})
+
+	// A failed probe says nothing about the compactor, so the row must not
+	// claim the quarantine is inert: an operator could clear a marker that
+	// is actually protecting a database.
+	t.Run("gc order list failing reads null (unknown)", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t, "#!/bin/sh\nexit 1\n")
+		got, out := compactorEnabled(t, root, env)
+		wantNull(t, got, out, "gc order list failed")
+	})
+
+	t.Run("gc absent reads null (unknown)", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t, "")
+		got, out := compactorEnabled(t, root, env)
+		wantNull(t, got, out, "gc is not on PATH")
+	})
+
+	t.Run("unparseable order list reads null (unknown)", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t, fakeGCOrderList(`not json`))
+		got, out := compactorEnabled(t, root, env)
+		wantNull(t, got, out, "gc order list output is not an order list")
+	})
+
+	// The marker still blocks `gc dolt compact` when the scheduled compactor is
+	// off, so the note must not call the quarantine inert.
+	t.Run("human row notes a disabled compactor without calling the marker inert", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t,
+			fakeGCOrderList(`{"ok":true,"orders":[{"name":"mol-dog-compactor","enabled":false}]}`))
+		line := quarantineLine(t, root, env)
+		if !strings.HasSuffix(line, " [scheduled compactor off; marker still blocks gc dolt compact]") {
+			t.Errorf("quarantine row = %q, want the compactor-off note for a disabled compactor", line)
+		}
+		if strings.Contains(line, "inert") {
+			t.Errorf("quarantine row = %q, must not call a marker that still blocks gc dolt compact inert", line)
+		}
+	})
+
+	t.Run("human row has no note for an enabled compactor", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t,
+			fakeGCOrderList(`{"ok":true,"orders":[{"name":"mol-dog-compactor","enabled":true}]}`))
+		line := quarantineLine(t, root, env)
+		if strings.Contains(line, "[") {
+			t.Errorf("quarantine row = %q, want no note for an enabled compactor", line)
+		}
+	})
+
+	t.Run("human row says unknown, not inert, when the probe fails", func(t *testing.T) {
+		root, env := healthScriptQuarantineCompactorEnv(t, "#!/bin/sh\nexit 1\n")
+		line := quarantineLine(t, root, env)
+		if strings.Contains(line, "inert") {
+			t.Errorf("quarantine row = %q, must not call the quarantine inert when the compactor state is unknown", line)
+		}
+		if !strings.HasSuffix(line, " [mol-dog-compactor state unknown]") {
+			t.Errorf("quarantine row = %q, want the unknown-state note", line)
+		}
+	})
+}
+
 // TestHealthScriptQuarantineHumanExitCode pins the operator-facing half of
 // gascity#3729: with the server reachable, a standing quarantine marker must
 // (a) print a "Compaction quarantine" section naming the db/reason/age and

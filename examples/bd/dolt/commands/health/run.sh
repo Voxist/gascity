@@ -554,6 +554,59 @@ if [ -d "$quarantine_dir" ]; then
   done
 fi
 
+# A quarantine marker reads identically whether it's (a) a safeguard
+# actively withholding a database from compaction, or (b) a fossil left by
+# a compactor that was deliberately disabled after the marker was written
+# (city.toml [[orders.overrides]] name="mol-dog-compactor" enabled=false).
+# Both render as a quarantine[] row with a large age_sec, and nothing else
+# in this report lets a reader tell them apart without going and reading
+# city.toml (vp-y9lk0). Resolve the discriminator from the SAME
+# order-registration surface `gc order list` reads, not by hand-parsing
+# city.toml ourselves — that way it tracks pack-level order definitions,
+# overrides, and any future registration mechanism gc adds, instead of a
+# second, divergent notion of "enabled". Only probed when there's a
+# quarantine to annotate, since the gc call is otherwise pure overhead.
+#
+# Three states: true, false (disabled, or no mol-dog-compactor order
+# registered), and null when the probe cannot tell — gc missing, gc failing
+# or exceeding the bound, or output that is not an order list. Unknown is
+# never reported as false: a "compactor off" note on a quarantine the
+# scheduled compactor is in fact honouring invites an operator to clear it.
+# False still leaves the marker in force: `gc dolt compact` reads it too, so a
+# manual run or a re-enabled compactor stays blocked. The bound is the
+# rig-list one, which absorbs a slow-but-healthy gc on a busy host.
+compactor_enabled=null
+if [ "$quarantine_count" -gt 0 ] && command -v gc >/dev/null 2>&1; then
+  order_json=$(run_bounded "$GC_DOLT_RIG_LIST_TIMEOUT_SECS" gc order list --json 2>/dev/null) || order_json=""
+  if [ -n "$order_json" ]; then
+    if command -v jq >/dev/null 2>&1; then
+      compactor_enabled=$(printf '%s' "$order_json" | jq -r '
+        if (.orders | type) != "array" then "null"
+        else ([.orders[] | select(.name == "mol-dog-compactor") | .enabled] | first) as $e
+          | if $e == null then false else $e end
+        end' 2>/dev/null) || compactor_enabled=null
+    else
+      # No jq: `name` precedes `enabled` within the same order object and
+      # object bodies have no nested braces before `enabled` — true for
+      # this flat order schema — so bound the match to one object with
+      # [^}]*. An order list naming no mol-dog-compactor is "false"
+      # (unregistered); anything else that does not match is unknown.
+      compactor_enabled=$(printf '%s' "$order_json" \
+        | grep -oE '"name": *"mol-dog-compactor"[^}]*"enabled": *(true|false)' \
+        | grep -oE '(true|false)$' | head -1)
+      if [ -z "$compactor_enabled" ] \
+        && printf '%s' "$order_json" | grep -qE '"orders": *\[' \
+        && ! printf '%s' "$order_json" | grep -q '"mol-dog-compactor"'; then
+        compactor_enabled=false
+      fi
+    fi
+  fi
+fi
+case "$compactor_enabled" in
+  true|false) ;;
+  *) compactor_enabled=null ;;
+esac
+
 # Check for zombie dolt processes.
 # Use pgrep -x to match only processes named "dolt", then verify
 # each is actually running sql-server via ps. This avoids false
@@ -762,7 +815,8 @@ JSONEOF
     # db and reason both come from the filesystem; escape backslash then quote.
     q_db_esc=$(printf '%s' "$q_db" | sed 's/\\/\\\\/g; s/"/\\"/g')
     q_reason_esc=$(printf '%s' "$q_reason" | sed 's/\\/\\\\/g; s/"/\\"/g')
-    printf '    {"db": "%s", "reason": "%s", "age_sec": %s}' "$q_db_esc" "$q_reason_esc" "$q_age_sec"
+    printf '    {"db": "%s", "reason": "%s", "age_sec": %s, "compactor_enabled": %s}' \
+      "$q_db_esc" "$q_reason_esc" "$q_age_sec" "$compactor_enabled"
   done
   cat <<JSONEOF
 
@@ -831,9 +885,14 @@ fi
 if [ "$quarantine_count" -gt 0 ]; then
   echo ""
   echo "Compaction quarantine: $quarantine_count (auto-GC blocked)"
+  case "$compactor_enabled" in
+    true) compactor_note="" ;;
+    false) compactor_note=" [scheduled compactor off; marker still blocks gc dolt compact]" ;;
+    *) compactor_note=" [mol-dog-compactor state unknown]" ;;
+  esac
   echo "$quarantine_list" | while IFS='|' read -r q_db q_reason q_age_sec; do
     [ -z "$q_db" ] && continue
-    echo "  $q_db: $q_reason (held $(human_duration "$q_age_sec"))"
+    echo "  $q_db: $q_reason (held $(human_duration "$q_age_sec"))$compactor_note"
   done
 fi
 
