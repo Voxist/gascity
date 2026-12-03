@@ -209,7 +209,7 @@ func Classify(b BeadView, ready, blocked, live, liveRigs map[string]bool) Effect
 	}
 
 	// 6. Human-gated.
-	if labels["human"] || typ == "decision" || isTruthy(b.Meta(beadmeta.DoNotAutoRouteMetadataKey)) {
+	if labels["human"] || typ == "decision" || beadmeta.IsTruthy(b.Meta(beadmeta.DoNotAutoRouteMetadataKey)) {
 		return StateWaitingHuman
 	}
 
@@ -237,9 +237,4 @@ func Classify(b BeadView, ready, blocked, live, liveRigs map[string]bool) Effect
 
 	// 10. Nothing matched → surface the gap loudly.
 	return StateUnknown
-}
-
-func isTruthy(v string) bool {
-	v = strings.ToLower(strings.TrimSpace(v))
-	return v == "1" || v == "true" || v == "yes"
 }

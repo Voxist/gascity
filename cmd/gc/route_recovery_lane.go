@@ -994,6 +994,13 @@ type routeRestoreOutcome struct {
 // ga-bgu).
 func (l *routeRecoveryLane) restoreRoute(store beads.Store, live beads.Bead, backstop bool) routeRestoreOutcome {
 	route := carriedPoolRoute(live)
+	// A parked bead's empty gc.routed_to is deliberate. carriedPoolRoute already
+	// yields "" for it, but the guard below would read that as a failed
+	// re-verify and count it toward a recheck-failure quarantine, so a bead
+	// parked since the scan exits here first.
+	if beadmeta.IsParked(live.Labels, live.Metadata) {
+		return routeRestoreOutcome{}
+	}
 	if route == "" || live.Status != "open" || strings.TrimSpace(live.Assignee) != "" {
 		if backstop {
 			marked, err := l.noteRecheckFailure(store, live.ID)

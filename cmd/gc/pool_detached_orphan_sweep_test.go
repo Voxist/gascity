@@ -1231,3 +1231,62 @@ func TestSweepDetachedHandoffOrphans_PartialSessionListStillResolvesByID(t *test
 		t.Fatalf("gc.routed_to=%q, want gascity/gastown.polecat", got.Metadata[beadmeta.RoutedToMetadataKey])
 	}
 }
+
+// A bead parked for a person (the human label or a truthy
+// gc.do_not_auto_route) has its route cleared on purpose; the sweep must not
+// re-arm it from its session bead. A bead carrying only gc.awaiting_human (a
+// dead seat's session id) is no park and is restored.
+func TestSweepDetachedHandoffOrphans_ParkSignals(t *testing.T) {
+	cases := []struct {
+		name     string
+		labels   []string
+		metadata map[string]string
+		want     int
+	}{
+		{name: "human label", labels: []string{beadmeta.HumanLabel}, want: 0},
+		{name: "do_not_auto_route", metadata: map[string]string{beadmeta.DoNotAutoRouteMetadataKey: "1"}, want: 0},
+		{name: "awaiting_human only", metadata: map[string]string{beadmeta.AwaitingHumanMetadataKey: "sess-dead-seat"}, want: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := beads.NewMemStore()
+			_, err := store.Create(beads.Bead{
+				Title:  "polecat session",
+				Type:   sessionBeadType,
+				Labels: []string{sessionBeadLabel},
+				Metadata: map[string]string{
+					"session_name": "gastown__polecat-th-parked",
+					"template":     "gascity/gastown.polecat",
+				},
+			})
+			if err != nil {
+				t.Fatalf("create session bead: %v", err)
+			}
+			md := map[string]string{
+				beadmeta.WorkBranchMetadataKey:  "polecat/ga-parked",
+				beadmeta.SessionNameMetadataKey: "gastown__polecat-th-parked",
+			}
+			for k, v := range tc.metadata {
+				md[k] = v
+			}
+			work, err := store.Create(beads.Bead{Title: "work", Status: "open", Labels: tc.labels, Metadata: md})
+			if err != nil {
+				t.Fatalf("create work bead: %v", err)
+			}
+			n, err := sweepDetachedHandoffOrphans(store)
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			if n != tc.want {
+				t.Fatalf("restored=%d, want %d", n, tc.want)
+			}
+			got, err := store.Get(work.ID)
+			if err != nil {
+				t.Fatalf("get work bead: %v", err)
+			}
+			if (got.Metadata[beadmeta.RoutedToMetadataKey] != "") != (tc.want == 1) {
+				t.Fatalf("gc.routed_to=%q, restored=%d", got.Metadata[beadmeta.RoutedToMetadataKey], tc.want)
+			}
+		})
+	}
+}

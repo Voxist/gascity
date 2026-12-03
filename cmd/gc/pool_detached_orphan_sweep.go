@@ -245,6 +245,11 @@ func isDetachedHandoffOrphanCandidate(b beads.Bead) bool {
 	if strings.TrimSpace(b.Metadata[beadmeta.WorkBranchMetadataKey]) == "" {
 		return false // no work branch → not a completed-work handoff bead
 	}
+	// A bead parked for a person has its route cleared on purpose; re-arming
+	// it from the session bead would undo the park.
+	if beadmeta.IsParked(b.Labels, b.Metadata) {
+		return false // parked — the route stays cleared
+	}
 	// Accept either session back-reference. The claim path stamps gc.session_id
 	// whenever GC_SESSION_ID is set and adds gc.session_name only when
 	// GC_SESSION_NAME is also present (hookClaimIdentityPatch), so a valid
