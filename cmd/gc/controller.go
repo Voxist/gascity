@@ -724,6 +724,9 @@ func (r *configWatchRegistrar) addPath(root string, recursive bool, done <-chan 
 		if samePath(path, root) {
 			return nil
 		}
+		if configWatchInRuntimeDir(path) {
+			return filepath.SkipDir
+		}
 		if rel, err := filepath.Rel(walkRoot, path); err == nil && configWatchIgnoredBelow(rel) {
 			return filepath.SkipDir
 		}
@@ -1035,17 +1038,36 @@ func (a *configWatchAttrStamps) unchanged(path string) bool {
 	return known && ok && prev == cur
 }
 
-// configWatchIgnoredDirs are directory names whose contents are never config:
-// gc's own runtime state (.gc, .beads), version control (.git), agent tool
-// state (.omc) and agent scratch space (.scratch). An event at or below any of
-// them is dropped, and the recursive walk does not descend into them. Each one
-// churns constantly in a live city, so without this every git operation and
-// every scratch write woke the reloader. Only the part of a path below its
-// watch target's root is matched: a city or pack root that itself sits under
-// such a name (a city built in an agent's .scratch) is watched whole.
-// Pack hashing (config.isIgnoredPackRuntimePath) skips .omc and .scratch at
-// any depth too, so churn there does not move a pack's revision either.
-var configWatchIgnoredDirs = []string{".gc", ".beads", ".git", ".omc", ".scratch"}
+// configWatchRuntimeDirs are gc's own state directories (.gc, .beads). Nothing
+// under one is hand-edited config, so a path with one ANYWHERE in it is
+// ignored, the root's ancestors included. That keeps the walk out of imported
+// packs, which are recursive roots under <GC_HOME>/cache/repos (GC_HOME is
+// normally ~/.gc) and legacy .gc/system/packs: a cache directory is keyed by
+// commit and never changes in place (updates arrive through packs.lock at the
+// city root), so watching its tree would cost a descriptor per directory and
+// wake the reloader on runtime writes such as .pyc files.
+var configWatchRuntimeDirs = []string{".gc", ".beads"}
+
+// configWatchIgnoredDirs are directory names whose contents are never config
+// and that churn constantly in a live city: version control (.git), agent tool
+// state (.omc) and agent scratch space (.scratch). They are matched only below
+// a watch target's root, so a city or pack root that itself sits under one (a
+// city built in an agent's .scratch) is watched whole. An event at or below
+// one is dropped, and the recursive walk does not descend into them. Pack
+// hashing (config.isIgnoredPackRuntimePath) skips .omc and .scratch at any
+// depth too, so churn there does not move a pack's revision either.
+var configWatchIgnoredDirs = []string{".git", ".omc", ".scratch"}
+
+// configWatchInRuntimeDir reports whether any component of path is one of
+// configWatchRuntimeDirs.
+func configWatchInRuntimeDir(path string) bool {
+	for _, part := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
+		if slices.Contains(configWatchRuntimeDirs, part) {
+			return true
+		}
+	}
+	return false
+}
 
 // configWatchIgnoredBelow reports whether rel, a path relative to a watch
 // target's root, names an ignored directory or something inside one.
@@ -1062,12 +1084,15 @@ func configWatchIgnoredBelow(rel string) bool {
 	return false
 }
 
-// shouldIgnoreConfigWatchEvent reports whether path lies in an ignored
-// directory below the deepest of roots that holds it. roots are the watch
-// targets' paths, already normalized with normalizePathForCompare. A path
-// below none of them is not ignored: nothing says which of its components are
-// the watch's.
+// shouldIgnoreConfigWatchEvent reports whether path lies in a runtime
+// directory anywhere, or in an ignored directory below the deepest of roots
+// that holds it. roots are the watch targets' paths, already normalized with
+// normalizePathForCompare. Below none of them only the runtime directories
+// count: nothing says which of the path's components are the watch's.
 func shouldIgnoreConfigWatchEvent(roots []string, path string) bool {
+	if configWatchInRuntimeDir(path) {
+		return true
+	}
 	path = normalizePathForCompare(path)
 	holder, below := "", ""
 	for _, root := range roots {

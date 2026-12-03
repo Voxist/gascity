@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/gastownhall/gascity/internal/config"
 )
 
@@ -297,4 +298,37 @@ func TestWatchConfigDirs_RootUnderIgnoredAncestorIsWatched(t *testing.T) {
 		t.Fatalf("write nested pack file: %v", err)
 	}
 	expectPoke("a file in a pre-existing pack subdirectory was written")
+}
+
+// TestConfigWatchSkipsImportedPackCacheContents: an imported pack is a
+// recursive watch target under <GC_HOME>/cache/repos/<key>, and GC_HOME is
+// normally ~/.gc. A cache directory is keyed by commit and never changes in
+// place (an update arrives through packs.lock at the city root), so watching
+// its tree costs one descriptor per directory for nothing, and runtime writes
+// in it (.pyc) would wake the reloader. Below the root itself, nothing of it
+// is watched and no event in it counts.
+func TestConfigWatchSkipsImportedPackCacheContents(t *testing.T) {
+	cached := filepath.Join(t.TempDir(), ".gc", "cache", "repos", "0123abcd")
+	sub := filepath.Join(cached, "agents", "reviewer")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", sub, err)
+	}
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatalf("fsnotify.NewWatcher: %v", err)
+	}
+	t.Cleanup(func() { _ = watcher.Close() })
+	var stderr bytes.Buffer
+	if !newConfigWatchRegistrar(watcher, &stderr).addPath(cached, true, make(chan struct{})) {
+		t.Fatalf("addPath(%s) failed; stderr=%q", cached, stderr.String())
+	}
+	for _, watched := range watcher.WatchList() {
+		if !samePath(watched, cached) {
+			t.Errorf("watching %s below the cached pack root %s", watched, cached)
+		}
+	}
+	roots := []string{normalizePathForCompare(cached)}
+	if event := filepath.Join(sub, "prompt.md"); !shouldIgnoreConfigWatchEvent(roots, event) {
+		t.Errorf("shouldIgnoreConfigWatchEvent(%q) = false, want true for a cached pack's contents", event)
+	}
 }
