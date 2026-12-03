@@ -141,10 +141,12 @@ const (
 // RuntimeFacts contains already-observed runtime facts. ProjectLifecycle does
 // not perform runtime I/O.
 //
-// Fields are unexported (ADR-0096 D1): the only constructors are Observed and
-// NotObserved below, so a production call site must say which probe it ran,
-// or admit it ran none. A keyed literal naming these fields by their old
-// exported spelling no longer compiles anywhere, inside this package or out.
+// Fields are unexported (ADR-0096 D1): the only constructors are
+// ObservedAlive, ObservedDead and NotObserved below, so a production call site
+// must say what its probe found, or admit it ran none. A dead runtime cannot
+// carry attached/pending state. A keyed literal naming these fields by their
+// old exported spelling no longer compiles anywhere, inside this package or
+// out.
 //
 // The zero value RuntimeFacts{} is NotObserved — the safe direction — so a
 // construction site that forgets to set Runtime at all fails inert rather
@@ -157,10 +159,17 @@ type RuntimeFacts struct {
 	reason   string
 }
 
-// Observed reports a completed liveness probe: the runtime was reached and
-// its state is alive/attached/pending as given.
-func Observed(alive, attached, pending bool) RuntimeFacts {
-	return RuntimeFacts{observed: true, alive: alive, attached: attached, pending: pending}
+// ObservedAlive reports a completed liveness probe that found the runtime
+// alive, with its attached/pending state as given.
+func ObservedAlive(attached, pending bool) RuntimeFacts {
+	return RuntimeFacts{observed: true, alive: true, attached: attached, pending: pending}
+}
+
+// ObservedDead reports a completed liveness probe that found the runtime not
+// alive. It takes no attached/pending state: a dead runtime has none, and
+// Fold's onDead branch could not report it.
+func ObservedDead() RuntimeFacts {
+	return RuntimeFacts{observed: true}
 }
 
 // NotObserved reports that no probe completed. reason names the probe and its
@@ -786,15 +795,17 @@ func projectBlockers(input LifecycleInput, now time.Time, base BaseState, identi
 // failure over a live session, so this must not fire on a normal hiccup —
 // only on a create that is definitively abandoned (ga-pofwv9).
 //
-// Reachability at this head: the not-observed branch is entered in production
-// both via zero-value LifecycleInput construction (cmd/gc/cmd_session.go,
-// cmd/gc/compute_awake_bridge.go, wait_store.go, manager.go — Runtime left
-// unset, so Fold's onNotObserved fires on the zero value) and, since this
-// package's ADR-0096 D1 constructors shipped, via a real failed liveness probe:
-// cmd/gc/session_reconcile.go's healStatePatchWithRollbackInfo constructs
-// NotObserved(...) whenever its caller's probe errored
-// (cmd/gc/session_reconciler.go's livenessErr != nil), not only on a zero
-// value. This head is therefore live, not merely defense in depth.
+// Reachability: in production the not-observed branch is entered only through
+// zero-value inputs — LifecycleInput built without setting Runtime (for
+// example cmd/gc/cmd_session.go, cmd/gc/compute_awake_bridge.go,
+// wait_store.go), so Fold's onNotObserved fires on the zero RuntimeFacts.
+// A failed liveness probe does not reach it: cmd/gc/session_reconcile.go's
+// healStatePatchWithRollbackInfo constructs NotObserved(...) when called with
+// observed=false, but neither production caller does so. The orphan path in
+// cmd/gc/session_reconciler.go (the `if !desired` block) runs
+// `if livenessErr != nil { ...; continue }` before its heal call, so the
+// heal there always receives observed=true, and the other heal call passes a
+// literal true.
 const unobservedCreatingTimeout = 15 * time.Minute
 
 // runtimeProjectionResult bundles projectRuntimeProjection's three return
@@ -807,13 +818,13 @@ type runtimeProjectionResult struct {
 
 func projectRuntimeProjection(input LifecycleInput, base BaseState, compat State, sleepReason string, wakeCauses []WakeCause) (RuntimeProjection, State, bool) {
 	r := Fold(input.Runtime,
-		func(attached, pending bool) runtimeProjectionResult {
+		func(_, _ bool) runtimeProjectionResult {
 			return runtimeProjectionResult{RuntimeProjectionAlive, StateAwake, false}
 		},
 		func() runtimeProjectionResult {
 			return projectRuntimeProjectionDead(input, base, compat, sleepReason, wakeCauses)
 		},
-		func(reason string) runtimeProjectionResult {
+		func(_ string) runtimeProjectionResult {
 			if base == BaseStateCreating && creatingUnobservedExpired(input) {
 				return runtimeProjectionResult{RuntimeProjectionStaleCreating, StateAsleep, shouldResetContinuation(base, input, sleepReason)}
 			}
@@ -948,7 +959,7 @@ func runtimeFlags(f RuntimeFacts) (alive, attached, pending bool) {
 	v := Fold(f,
 		func(attached, pending bool) flags { return flags{alive: true, attached: attached, pending: pending} },
 		func() flags { return flags{} },
-		func(reason string) flags { return flags{} },
+		func(_ string) flags { return flags{} },
 	)
 	return v.alive, v.attached, v.pending
 }

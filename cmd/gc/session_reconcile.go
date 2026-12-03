@@ -1209,9 +1209,12 @@ func healStatePatchWithRollbackInfo(info sessionpkg.Info, alive bool, observed b
 		staleCreatingAfter = staleCreatingStateTimeout
 	}
 	lcInput := sessionpkg.LifecycleInputFromInfo(info)
-	if observed {
-		lcInput.Runtime = sessionpkg.Observed(alive, false, false)
-	} else {
+	switch {
+	case observed && alive:
+		lcInput.Runtime = sessionpkg.ObservedAlive(false, false)
+	case observed:
+		lcInput.Runtime = sessionpkg.ObservedDead()
+	default:
 		lcInput.Runtime = sessionpkg.NotObserved("session_reconcile: liveness probe did not complete")
 	}
 	lcInput.CreatedAt = info.CreatedAt

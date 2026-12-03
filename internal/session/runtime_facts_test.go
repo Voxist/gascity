@@ -8,7 +8,7 @@ import "testing"
 func TestRuntimeFactsZeroValueIsNotObserved(t *testing.T) {
 	var zero RuntimeFacts
 	got := Fold(zero,
-		func(attached, pending bool) string { return "live" },
+		func(_, _ bool) string { return "live" },
 		func() string { return "dead" },
 		func(reason string) string { return "not-observed:" + reason },
 	)
@@ -36,14 +36,14 @@ func TestRuntimeFactsFoldDispatchesByConstructor(t *testing.T) {
 		)
 	}
 
-	if got := fold(Observed(true, true, false)); got.branch != "live" || !got.attached || got.pending {
-		t.Errorf("Observed(true, true, false) folded to %+v, want live/attached=true/pending=false", got)
+	if got := fold(ObservedAlive(true, false)); got.branch != "live" || !got.attached || got.pending {
+		t.Errorf("ObservedAlive(true, false) folded to %+v, want live/attached=true/pending=false", got)
 	}
-	if got := fold(Observed(true, false, true)); got.branch != "live" || got.attached || !got.pending {
-		t.Errorf("Observed(true, false, true) folded to %+v, want live/attached=false/pending=true", got)
+	if got := fold(ObservedAlive(false, true)); got.branch != "live" || got.attached || !got.pending {
+		t.Errorf("ObservedAlive(false, true) folded to %+v, want live/attached=false/pending=true", got)
 	}
-	if got := fold(Observed(false, false, false)); got.branch != "dead" {
-		t.Errorf("Observed(false, false, false) folded to %+v, want dead", got)
+	if got := fold(ObservedDead()); got.branch != "dead" {
+		t.Errorf("ObservedDead() folded to %+v, want dead", got)
 	}
 	if got := fold(NotObserved("gc session list: rc=124")); got.branch != "not-observed" || got.reason != "gc session list: rc=124" {
 		t.Errorf("NotObserved folded to %+v, want not-observed with the given reason", got)

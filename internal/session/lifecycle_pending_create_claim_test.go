@@ -13,9 +13,10 @@ import (
 //
 // Every production RuntimeFacts construction site (cmd/gc/session_sleep.go,
 // cmd/gc/reconcile_effect_restart.go, and cmd/gc/session_reconcile.go's
-// healStatePatchWithRollbackInfo on a successful probe) calls Observed(...),
-// so this is a path that actually runs. Here the claim IS load-bearing: it
-// selects a start-requested projection that never consults creatingStateIsStale.
+// healStatePatchWithRollbackInfo on a successful probe) calls ObservedAlive or
+// ObservedDead, so this is a path that actually runs. Here the claim IS
+// load-bearing: it selects a start-requested projection that never consults
+// creatingStateIsStale.
 func TestPendingCreateClaimIsLoadBearingOnObservedRuntime(t *testing.T) {
 	now := time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
 	newInput := func(claim bool) LifecycleInput {
@@ -23,7 +24,7 @@ func TestPendingCreateClaimIsLoadBearingOnObservedRuntime(t *testing.T) {
 			StoredState:        string(StateCreating),
 			PendingCreateClaim: claim,
 			LastWokeAt:         "",
-			Runtime:            Observed(false, false, false),
+			Runtime:            ObservedDead(),
 			// Ancient create against a one-minute staleness budget: any path
 			// that reaches creatingStateIsStale must classify this as stale.
 			CreatedAt:          now.Add(-24 * time.Hour),
@@ -67,7 +68,7 @@ func TestPendingCreateClaimStartRequestedHasNoAgeBound(t *testing.T) {
 			StoredState:        string(StateCreating),
 			PendingCreateClaim: true,
 			LastWokeAt:         "",
-			Runtime:            Observed(false, false, false),
+			Runtime:            ObservedDead(),
 			CreatedAt:          now.Add(-age),
 			StaleCreatingAfter: time.Minute,
 			Now:                now,
@@ -92,7 +93,7 @@ func TestStartPendingProjectionHasNoAgeBound(t *testing.T) {
 		StoredState:        string(StateStartPending),
 		PendingCreateClaim: true,
 		LastWokeAt:         "",
-		Runtime:            Observed(false, false, false),
+		Runtime:            ObservedDead(),
 		CreatedAt:          now.Add(-30 * 24 * time.Hour),
 		StaleCreatingAfter: time.Minute,
 		Now:                now,

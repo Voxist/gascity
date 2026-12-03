@@ -25,7 +25,7 @@ func TestCreatingWedgesWhenRuntimeUnobserved(t *testing.T) {
 	newInput := func(observed bool) LifecycleInput {
 		runtime := NotObserved("test: runtime never probed")
 		if observed {
-			runtime = Observed(false, false, false)
+			runtime = ObservedDead()
 		}
 		return LifecycleInput{
 			Status:                 "open",
@@ -139,7 +139,7 @@ func TestStaleCreatingAfterUnsetNeverGoesStale(t *testing.T) {
 		CreatedAt:              longAgo,
 		// StaleCreatingAfter deliberately unset (zero).
 		Now:     now,
-		Runtime: Observed(false, false, false),
+		Runtime: ObservedDead(),
 	})
 
 	t.Logf("StaleCreatingAfter=0, observed=true -> RuntimeProjection=%q ReconciledState=%q CountsAgainstCap=%v",
