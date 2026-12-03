@@ -138,6 +138,10 @@
           },
           "age_sec": {
             "type": "integer"
+          },
+          "compactor_enabled": {
+            "type": ["boolean", "null"],
+            "description": "Whether the mol-dog-compactor order is registered and enabled, as `gc order list` reports it: true when the quarantine is actively withholding the database from compaction, false when the compactor is disabled or unregistered (the marker is inert), or null when the state could not be determined (gc missing, failing, timed out, or its output unreadable). Never false on a failed probe."
           }
         },
         "additionalProperties": true

@@ -566,25 +566,44 @@ fi
 # overrides, and any future registration mechanism gc adds, instead of a
 # second, divergent notion of "enabled". Only probed when there's a
 # quarantine to annotate, since the gc call is otherwise pure overhead.
-compactor_enabled=false
+#
+# Three states: true, false (disabled, or no mol-dog-compactor order
+# registered), and null when the probe cannot tell — gc missing, gc failing
+# or exceeding the bound, or output that is not an order list. Unknown is
+# never reported as false: an "inert" label on a quarantine that is in fact
+# protecting a database invites an operator to clear it. The bound is the
+# rig-list one, which absorbs a slow-but-healthy gc on a busy host.
+compactor_enabled=null
 if [ "$quarantine_count" -gt 0 ] && command -v gc >/dev/null 2>&1; then
-  order_json=$(run_bounded 10 gc order list --json 2>/dev/null) || true
+  order_json=$(run_bounded "$GC_DOLT_RIG_LIST_TIMEOUT_SECS" gc order list --json 2>/dev/null) || order_json=""
   if [ -n "$order_json" ]; then
     if command -v jq >/dev/null 2>&1; then
-      compactor_enabled=$(printf '%s' "$order_json" | jq -r \
-        '([.orders[]? | select(.name == "mol-dog-compactor") | .enabled] | first) // false' 2>/dev/null)
+      compactor_enabled=$(printf '%s' "$order_json" | jq -r '
+        if (.orders | type) != "array" then "null"
+        else ([.orders[] | select(.name == "mol-dog-compactor") | .enabled] | first) as $e
+          | if $e == null then false else $e end
+        end' 2>/dev/null) || compactor_enabled=null
     else
       # No jq: `name` precedes `enabled` within the same order object and
       # object bodies have no nested braces before `enabled` — true for
       # this flat order schema — so bound the match to one object with
-      # [^}]*.
+      # [^}]*. An order list naming no mol-dog-compactor is "false"
+      # (unregistered); anything else that does not match is unknown.
       compactor_enabled=$(printf '%s' "$order_json" \
         | grep -oE '"name": *"mol-dog-compactor"[^}]*"enabled": *(true|false)' \
         | grep -oE '(true|false)$' | head -1)
+      if [ -z "$compactor_enabled" ] \
+        && printf '%s' "$order_json" | grep -qE '"orders": *\[' \
+        && ! printf '%s' "$order_json" | grep -q '"mol-dog-compactor"'; then
+        compactor_enabled=false
+      fi
     fi
-    [ "$compactor_enabled" = "true" ] || compactor_enabled=false
   fi
 fi
+case "$compactor_enabled" in
+  true|false) ;;
+  *) compactor_enabled=null ;;
+esac
 
 # Check for zombie dolt processes.
 # Use pgrep -x to match only processes named "dolt", then verify
@@ -864,8 +883,11 @@ fi
 if [ "$quarantine_count" -gt 0 ]; then
   echo ""
   echo "Compaction quarantine: $quarantine_count (auto-GC blocked)"
-  compactor_note=" [inert: mol-dog-compactor disabled, see vp-aw7r]"
-  [ "$compactor_enabled" = "true" ] && compactor_note=""
+  case "$compactor_enabled" in
+    true) compactor_note="" ;;
+    false) compactor_note=" [inert: mol-dog-compactor disabled]" ;;
+    *) compactor_note=" [mol-dog-compactor state unknown]" ;;
+  esac
   echo "$quarantine_list" | while IFS='|' read -r q_db q_reason q_age_sec; do
     [ -z "$q_db" ] && continue
     echo "  $q_db: $q_reason (held $(human_duration "$q_age_sec"))$compactor_note"
