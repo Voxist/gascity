@@ -1898,6 +1898,81 @@ else
 	rm -f "$hookF_out"
 fi
 rm -rf "$hookF_remote" "$hookF_work"
+
+# hookG/hookH set up a branch pushed before main gained a merge, then rebase it
+# onto that main. The force-push's range (old tip..new tip) then holds main's
+# merge, which already passed this gate on its way into main (ga-05vt3.84).
+# hook_rebased_branch_setup <work>: echoes the merge commit main gained.
+hook_rebased_branch_setup() {
+	(
+		set -e
+		cd "$1"
+		git checkout -q -b feature main
+		echo feature >feature.txt
+		git add -A
+		git commit -qm "feature: one commit"
+		git push -q origin feature
+
+		git checkout -q -b side main
+		echo side >side.txt
+		git add -A
+		git commit -qm "side: one commit"
+		git checkout -q main
+		git merge -q --no-ff --no-edit side >/dev/null
+		# The merge reaches main the way a resync does: once, acknowledged.
+		RESYNC_LOSS_ACK=1 git push -q origin main 2>/dev/null
+
+		git checkout -q feature
+		git rebase -q main
+		git rev-parse main
+	)
+}
+
+echo "-- does not re-check merges already on the remote's main when a rebased branch is force-pushed --"
+read -r hookG_remote hookG_work <<<"$(hook_setup_repo poison)"
+if ! hookG_merge=$(hook_rebased_branch_setup "$hookG_work"); then
+	record_fail "hook/skips-merges-already-on-remote-main" "fixture setup failed"
+else
+	hookG_out=$(mktemp "${TMPDIR:-/tmp}/crl-hook-outG.XXXXXX")
+	(cd "$hookG_work" && GIT_TERMINAL_PROMPT=0 git push --force origin feature) >"$hookG_out" 2>&1
+	hookG_rc=$?
+	if [ "$hookG_rc" -eq 0 ] && [ "$(hook_remote_sha "$hookG_remote" "refs/heads/feature")" = "$(git -C "$hookG_work" rev-parse feature)" ]; then
+		record_pass "hook/skips-merges-already-on-remote-main (merge $hookG_merge not re-checked)"
+	else
+		record_fail "hook/skips-merges-already-on-remote-main" "rc=$hookG_rc:"
+		sed 's/^/    /' "$hookG_out"
+	fi
+	rm -f "$hookG_out"
+fi
+rm -rf "$hookG_remote" "$hookG_work"
+
+echo "-- still checks a merge the rebased branch brings itself --"
+read -r hookH_remote hookH_work <<<"$(hook_setup_repo poison)"
+if ! hook_rebased_branch_setup "$hookH_work" >/dev/null || ! (
+	set -e
+	cd "$hookH_work"
+	git checkout -q -b feature-side feature
+	echo own >own.txt
+	git add -A
+	git commit -qm "feature-side: one commit"
+	git checkout -q feature
+	git merge -q --no-ff --no-edit feature-side >/dev/null
+); then
+	record_fail "hook/checks-merges-the-branch-brings" "fixture setup failed"
+else
+	hookH_before=$(hook_remote_sha "$hookH_remote" "refs/heads/feature")
+	hookH_out=$(mktemp "${TMPDIR:-/tmp}/crl-hook-outH.XXXXXX")
+	(cd "$hookH_work" && GIT_TERMINAL_PROMPT=0 git push --force origin feature) >"$hookH_out" 2>&1
+	hookH_rc=$?
+	if [ "$hookH_rc" -ne 0 ] && grep -q POISON "$hookH_out" && [ "$(hook_remote_sha "$hookH_remote" "refs/heads/feature")" = "$hookH_before" ]; then
+		record_pass "hook/checks-merges-the-branch-brings (rejected, remote unchanged)"
+	else
+		record_fail "hook/checks-merges-the-branch-brings" "rc=$hookH_rc:"
+		sed 's/^/    /' "$hookH_out"
+	fi
+	rm -f "$hookH_out"
+fi
+rm -rf "$hookH_remote" "$hookH_work"
 rm -f "$poison_resync_script"
 
 # ---------------------------------------------------------------------------
