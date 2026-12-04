@@ -66,8 +66,11 @@ const (
 type RuntimeProjection string
 
 const (
-	// RuntimeProjectionUnknown means runtime facts were not observed.
-	RuntimeProjectionUnknown RuntimeProjection = ""
+	// RuntimeProjectionUnknown means runtime facts were not observed. Deliberately
+	// NOT the zero value (ADR-0096 D4): an in-band unknown sentinel occupying ""
+	// is indistinguishable from unset. To ask whether a probe completed, read
+	// LifecycleView.RuntimeObserved, not this value.
+	RuntimeProjectionUnknown RuntimeProjection = "unknown"
 	// RuntimeProjectionAlive means the runtime session is present and alive.
 	RuntimeProjectionAlive RuntimeProjection = "alive"
 	// RuntimeProjectionMissing means no matching runtime session was found.
@@ -310,10 +313,15 @@ type LifecycleView struct {
 	ContinuityEligible bool
 	Terminal           bool
 	CountsAgainstCap   bool
-	RuntimeAlive       bool
-	RuntimeAttached    bool
-	ReconciledState    State
-	ResetContinuation  bool
+	// RuntimeObserved reports whether a liveness probe completed, whatever it
+	// found (ADR-0096 D4). It can be false while RuntimeProjection is not
+	// RuntimeProjectionUnknown: an unobserved create that has aged out projects
+	// as RuntimeProjectionStaleCreating.
+	RuntimeObserved   bool
+	RuntimeAlive      bool
+	RuntimeAttached   bool
+	ReconciledState   State
+	ResetContinuation bool
 }
 
 // HasBlocker reports whether the view contains the blocker.
@@ -642,6 +650,7 @@ func ProjectLifecycle(input LifecycleInput) LifecycleView {
 		ContinuityEligible: continuityEligible,
 		Terminal:           terminal,
 		CountsAgainstCap:   countsAgainstCapacity(baseState),
+		RuntimeObserved:    runtimeObserved(input.Runtime),
 		RuntimeAlive:       runtimeAlive,
 		RuntimeAttached:    runtimeAttached,
 		ReconciledState:    reconciledState,
@@ -962,6 +971,16 @@ func runtimeFlags(f RuntimeFacts) (alive, attached, pending bool) {
 		func(_ string) flags { return flags{} },
 	)
 	return v.alive, v.attached, v.pending
+}
+
+// runtimeObserved reports whether a liveness probe completed, whatever it
+// found, read through Fold (ADR-0096 D2).
+func runtimeObserved(f RuntimeFacts) bool {
+	return Fold(f,
+		func(_, _ bool) bool { return true },
+		func() bool { return true },
+		func(_ string) bool { return false },
+	)
 }
 
 func projectWakeCauses(input LifecycleInput) []WakeCause {
