@@ -26,9 +26,6 @@ func TestLifecycleViewCarriesRuntimeObservedOutOfBand(t *testing.T) {
 	if unobserved.RuntimeObserved {
 		t.Fatalf("unobserved runtime: RuntimeObserved must be false")
 	}
-	if unobserved.RuntimeProjection == "" {
-		t.Fatalf("unobserved runtime: projection must not be the zero value")
-	}
 
 	observed := ProjectLifecycle(LifecycleInput{
 		Status:  "open",

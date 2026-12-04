@@ -63,6 +63,10 @@ func TestCreatingWedgesWhenRuntimeUnobserved(t *testing.T) {
 		if got.RuntimeProjection != RuntimeProjectionStaleCreating {
 			t.Errorf("RuntimeProjection = %q, want %q", got.RuntimeProjection, RuntimeProjectionStaleCreating)
 		}
+		// The stale-creating verdict comes from age, not from a probe.
+		if got.RuntimeObserved {
+			t.Error("RuntimeObserved = true, want false for a runtime that was never probed")
+		}
 	})
 
 	t.Run("young unobserved runtime still projects creating", func(t *testing.T) {
