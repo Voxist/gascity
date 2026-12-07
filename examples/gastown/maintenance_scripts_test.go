@@ -1940,7 +1940,7 @@ func TestOrphanSweepPreservesProtectedInProgressEphemeralMoleculeWisp(t *testing
 			if err != nil {
 				t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, orphanSweepFailureContext(out, gcLog))
 			}
-			if got, want := strings.TrimSpace(string(out)), "orphan-sweep: reset 1 orphaned beads"; got != want {
+			if got, want := orphanSweepOutputWithoutTickLine(out), "orphan-sweep: reset 1 orphaned beads"; got != want {
 				t.Fatalf("orphan-sweep output = %q, want %q\n%s", got, want, orphanSweepFailureContext(out, gcLog))
 			}
 
@@ -2034,7 +2034,7 @@ func TestOrphanSweepPreservesLivePoolOwnerInOversizedSessionSnapshot(t *testing.
 	if err != nil {
 		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, orphanSweepFailureContext(out, gcLog))
 	}
-	if got, want := strings.TrimSpace(string(out)), "orphan-sweep: reset 1 orphaned beads"; got != want {
+	if got, want := orphanSweepOutputWithoutTickLine(out), "orphan-sweep: reset 1 orphaned beads"; got != want {
 		t.Fatalf("orphan-sweep output = %q, want %q\n%s", got, want, orphanSweepFailureContext(out, gcLog))
 	}
 	logData, err := os.ReadFile(gcLog)
@@ -2264,6 +2264,16 @@ func assertOrphanSweepFakeGC(t *testing.T, env []string, bashPath, fakeGC, gcLog
 	if got := strings.TrimSpace(string(out)); got != fakeGC {
 		t.Fatalf("command -v gc = %q, want %q\n%s", got, fakeGC, orphanSweepFailureContext(out, gcLog))
 	}
+}
+
+// orphanSweepTickBudgetLine matches the tick-budget timing line the sweep
+// prints to stderr once per tick (vp-psukt). The restricted-PATH contract
+// tests assert the sweep's remaining output exactly, so the standing line
+// is stripped like the cross-rig-deps summary test strips its own.
+var orphanSweepTickBudgetLine = regexp.MustCompile(`(?m)^orphan-sweep: tick [\d.]+s — \d+ processed, \d+ deferred.*\n?`)
+
+func orphanSweepOutputWithoutTickLine(out []byte) string {
+	return strings.TrimSpace(orphanSweepTickBudgetLine.ReplaceAllString(string(out), ""))
 }
 
 func orphanSweepFailureContext(output []byte, callLogPath string) string {
@@ -13207,8 +13217,11 @@ func TestCrossRigDepsReportsResolvedSummary(t *testing.T) {
 	}
 	// The script passes `gc bd query` stderr through so a bd refusal reaches
 	// the order log, so the fake gc's stderr warning shares the combined
-	// output; everything else must be exactly the summary line.
-	got := strings.TrimSpace(strings.ReplaceAll(string(out), maintenanceGCStderrNoise+"\n", ""))
+	// output; the tick-budget timing line (vp-psukt) is the order's other
+	// standing stderr line — one per tick, by the helper's contract. Both
+	// are known noise; everything else must be exactly the summary line.
+	tickLine := regexp.MustCompile(`(?m)^cross-rig-deps: tick [\d.]+s — \d+ processed, \d+ deferred.*$`)
+	got := strings.TrimSpace(tickLine.ReplaceAllString(strings.ReplaceAll(string(out), maintenanceGCStderrNoise+"\n", ""), ""))
 	if want := "cross-rig-deps: resolved 1 cross-rig dependencies"; got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
 	}
@@ -14886,7 +14899,9 @@ func TestOrphanSweepDeclaresNothingForBenignReleaseRace(t *testing.T) {
 	if !strings.Contains(run.log, "bd release-if-current ga-hook-raced gc-d34d1") {
 		t.Fatalf("the dead holder's claim was never offered for release\n%s", run.context())
 	}
-	if strings.Contains(run.out, "orphan-sweep:") {
+	// The tick-budget timing line (vp-psukt) is unconditional per-tick
+	// measurement, not a summary: judge only the sweep's other output.
+	if strings.Contains(orphanSweepTickBudgetLine.ReplaceAllString(run.out, ""), "orphan-sweep:") {
 		t.Fatalf("a benign release race produced a summary:\n%s", run.out)
 	}
 	if outcome, ok := run.outcome(t); ok {

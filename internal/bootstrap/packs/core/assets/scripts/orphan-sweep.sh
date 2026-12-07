@@ -166,11 +166,16 @@ append_hq_scope() {
         return 1
     }
     # Timeout-gated so a storm-stuck read cannot eat the scope's whole
-    # budget; gated on SUCCESS so a mid-write kill never appends truncated
-    # JSON that would fail the dedupe pass for the whole sweep.
-    if tb_timeout "$(tb_call_timeout 90)" gc bd list --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp"; then
-        cat "$bead_fetch_tmp" >>"$TMP"
-    fi
+    # budget. The fetch STAGES ONLY through append_scope_rows below —
+    # never straight into $TMP: the dedupe pass keeps the FIRST row per
+    # bead id, and a raw row carries no _gc_scope tag, so raw rows staged
+    # ahead of the tagged ones would win the dedupe and reach the judge
+    # loop untagged, where the claim-row builder drops them and the sweep
+    # judges nothing (the 2026-12-07 CI failure). A failed or truncated
+    # read leaves the fetch tmp empty or unparseable; append_scope_rows
+    # then stages nothing from it (its claims kept, one loud line) — the
+    # same fail-safe as before the budget gate.
+    tb_timeout "$(tb_call_timeout 90)" gc bd list --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp" || true
     # The city's scope also stages the claims only the federated reader
     # returns, between the same two liveness reads. Its rows overlap the scope
     # reads' rows; a scope read's row for an id wins (Step 1c).
@@ -192,11 +197,9 @@ append_rig_scope() {
         rm -f "$bead_fetch_tmp"
         return 1
     }
-    # Timeout-gated, appended only on success: a mid-write kill never appends
-    # truncated JSON that would fail the dedupe pass for the whole sweep.
-    if tb_timeout "$(tb_call_timeout 90)" gc bd list --rig "$rig" --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp"; then
-        cat "$bead_fetch_tmp" >>"$TMP"
-    fi
+    # Timeout-gated. Staging goes ONLY through append_scope_rows (see
+    # append_hq_scope for why raw rows must never enter $TMP directly).
+    tb_timeout "$(tb_call_timeout 90)" gc bd list --rig "$rig" --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp" || true
     append_session_list gc --rig "$rig" session list --json || {
         rm -f "$bead_fetch_tmp"
         return 1

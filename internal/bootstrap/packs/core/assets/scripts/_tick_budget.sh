@@ -25,10 +25,12 @@
 #
 # MONOTONICITY GAP (deliberate weakening, do not "fix" back to wall-clock
 # optimism): bash has no time.monotonic(). tb_now prefers the boot-relative
-# clock (/proc/uptime on Linux) and falls back to EPOCHSECONDS/date +%s wall
-# time elsewhere (macOS). A backward NTP step would hand a wall-clock sweep
-# an infinite or negative budget, so tb_elapsed CLAMPS negative elapsed to 0
-# — degrading to "budget exhausted" (safe), never "infinite budget".
+# clock (/proc/uptime on Linux) and falls back to bash's own wall-clock
+# variables (EPOCHREALTIME / EPOCHSECONDS, then SECONDS on stock macOS bash
+# 3.2) — no external `date`, so the helper keeps working under a restricted
+# PATH. A backward NTP step would hand a wall-clock sweep an infinite or
+# negative budget, so tb_elapsed CLAMPS negative elapsed to 0 — degrading
+# to "budget exhausted" (safe), never "infinite budget".
 
 # Wall-clock kept back from the budget for cursor write + tick line + exit.
 TICK_BUDGET_RESERVE_S=3.0
@@ -42,20 +44,33 @@ TICK_BUDGET_ENV="VOXIST_TICK_BUDGET_S"
 TICK_ORDER_CURSOR_DIR_ENV="VOXIST_ORDER_CURSOR_DIR"
 
 # Boot-relative seconds when available, else wall clock (see header note).
+# The fallbacks are bash built-in variables only — no external `date`: the
+# pack scripts' tool contract (pinned by the restricted-PATH contract
+# tests) does not include date, and tb_init must not die with exit 127
+# where /proc/uptime does not exist (macOS). EPOCHREALTIME (bash >= 5,
+# sub-second) wins over EPOCHSECONDS (bash >= 5); stock macOS bash 3.2
+# falls through to SECONDS (whole seconds since the shell started — exact
+# enough for a 120s budget with a 3s reserve).
 tb_now() {
     if [ -r /proc/uptime ]; then
         awk '{print $1}' /proc/uptime 2>/dev/null && return 0
     fi
-    if [ -n "${EPOCHSECONDS:-}" ]; then
+    if [ -n "${EPOCHREALTIME:-}" ]; then
+        printf '%s\n' "${EPOCHREALTIME%.*}"
+    elif [ -n "${EPOCHSECONDS:-}" ]; then
         printf '%s\n' "$EPOCHSECONDS"
     else
-        date +%s
+        printf '%s\n' "$SECONDS"
     fi
 }
 
-# `phase-feeder` -> `PHASE_FEEDER`, for per-order env overrides.
+# `phase-feeder` -> `PHASE_FEEDER`, for per-order env overrides. POSIX sed
+# only — no tr: the pack scripts' tool contract (pinned by the
+# writeStrictOrphanSweepGCStub contract tests) allows bash, cat, dirname,
+# mktemp, jq, awk, grep, sed and rm, and tr is not on it (2026-12-07 CI
+# failure: exit 127 under the restricted-PATH contract tests).
 _tb_env_order_suffix() {
-    printf '%s' "$1" | sed 's/[^A-Za-z0-9]/_/g' | tr '[:lower:]' '[:upper:]' | sed 's/[^A-Z0-9_]//g'
+    printf '%s' "$1" | sed 's/[^A-Za-z0-9]/_/g; y/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/' | sed 's/[^A-Z0-9_]//g'
 }
 
 # tb_init <order> <default_s> — TickBudget.from_env.
@@ -72,7 +87,7 @@ tb_init() {
     __varname="${TICK_BUDGET_ENV}_${__suffix}"
     __raw="${!__varname:-}"
     [ -z "$__raw" ] && __raw="${!TICK_BUDGET_ENV:-}"
-    __raw="$(printf '%s' "$__raw" | tr -d '[:space:]')"
+    __raw="${__raw//[[:space:]]/}"
     __secs=""
     case "$__raw" in
         ''|*[!0-9.]*) __secs="" ;;
@@ -181,7 +196,10 @@ tb_write_cursor() {
     if [ "$__after" = "-" ]; then
         __json='{"after":null}'
     else
-        __json="$(jq -cn --arg a "$__after" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        # The timestamp is informational: guarded so a restricted PATH (the
+        # tool contract's sandbox) degrades to an absent `at` silently,
+        # never to a stderr line or a failed cursor write.
+        __json="$(jq -cn --arg a "$__after" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)" \
             '{after:$a, at:$t}' 2>/dev/null)" || __json="{\"after\":\"$__after\"}"
     fi
     mkdir -p "$(dirname "$__path")" 2>/dev/null || return 0
