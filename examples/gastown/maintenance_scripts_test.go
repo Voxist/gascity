@@ -2100,6 +2100,245 @@ func TestOrphanSweepScopeCursorResumesAfterThrottledBreak(t *testing.T) {
 	}
 }
 
+// TestOrphanSweepUnknownScopeCursorRestartsAtTop pins the unknown-cursor
+// contract of the scope resume scan. A cursor whose scope VANISHED — the rig
+// was suspended or removed between ticks, so the rig list no longer names it
+// — never matches the scan, and before the fix the scan then skipped EVERY
+// rig: RESUMED stayed 0, the sweep staged zero rig scopes (HQ only) for one
+// tick, and the deferral was silent (the controller logs an exec order's
+// output only on a non-zero exit), while the in-code comment claimed a
+// restart-at-top fallback that only tb_batch_after implemented. The contract
+// is tb_batch_after's: an unknown cursor restarts at the top; losing the
+// position costs one repeated batch, never a skipped fan-out.
+func TestOrphanSweepUnknownScopeCursorRestartsAtTop(t *testing.T) {
+	cityDir := t.TempDir()
+	binDir := t.TempDir()
+	orphanSweepThreeRigStub(t, binDir)
+
+	// A cursor naming rig zeta, which the stub's rig list (alpha/beta/gamma)
+	// does not contain. The cache dir pre-exists the way a live city has it.
+	cacheDir := filepath.Join(cityDir, ".gc", "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", cacheDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "orphan-sweep.cursor"), []byte(`{"after":"zeta"}`), 0o644); err != nil {
+		t.Fatalf("WriteFile(cursor): %v", err)
+	}
+
+	gcLog := filepath.Join(t.TempDir(), "gc.log")
+	script := coreScriptPath("orphan-sweep.sh")
+	cmd := exec.Command(script)
+	cmd.Env = mergeTestEnv(map[string]string{
+		"GC_CITY":      cityDir,
+		"GC_CITY_PATH": cityDir,
+		"GC_CALL_LOG":  gcLog,
+		"PATH":         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+	})
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, out)
+	}
+	if !strings.Contains(string(out), "orphan-sweep: reset 4 orphaned beads") {
+		t.Fatalf("an unmatched scope cursor skipped the rig fan-out (want the HQ + alpha + beta + gamma judgment):\n%s", out)
+	}
+	logData, err := os.ReadFile(gcLog)
+	if err != nil {
+		t.Fatalf("ReadFile(gc log): %v", err)
+	}
+	for _, rig := range []string{"alpha", "beta", "gamma"} {
+		if !strings.Contains(string(logData), "bd list --rig "+rig) {
+			t.Fatalf("an unknown cursor never staged rig %s:\n%s", rig, logData)
+		}
+	}
+	if after := orphanSweepScopeCursorAfter(t, cityDir); after != nil {
+		t.Fatalf("the restart-from-top walk completed but left the cursor on scope %q", *after)
+	}
+}
+
+// TestOrphanSweepScopeCursorWrittenUnderContractPath runs the sweep under
+// EXACTLY the pinned nine-tool PATH (no system PATH appended, as the other
+// cleanroom orphan-sweep tests do) and asserts the sweep's scope cursor
+// actually lands in the city cache. This is the seam the 2026-12-07 review
+// faulted in tb_write_cursor: under the contract PATH the old write aborted
+// on the missing mkdir and the cursor silently never persisted — invisible
+// to CI because every cursor-asserting test ran with the system PATH
+// appended, so mkdir was always available. The cache dir pre-exists the way
+// a live city has it; the contract sandbox has no mkdir to lean on.
+func TestOrphanSweepScopeCursorWrittenUnderContractPath(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", binDir, err)
+	}
+	for _, name := range []string{"bash", "cat", "dirname", "mktemp", "jq", "awk", "grep", "sed", "rm"} {
+		linkTestPathTool(t, binDir, name)
+	}
+	gcLog := filepath.Join(root, "gc.log")
+	if err := os.WriteFile(gcLog, nil, 0o644); err != nil {
+		t.Fatalf("WriteFile(%s): %v", gcLog, err)
+	}
+	fakeGC := filepath.Join(binDir, "gc")
+	writeStrictOrphanSweepGCStub(t, fakeGC)
+
+	cacheDir := filepath.Join(root, "city", ".gc", "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", cacheDir, err)
+	}
+
+	env := orphanSweepCleanroomEnv(t, root, binDir, gcLog, orphanSweepCleanroomEnvConfig{
+		hqJSON:             "[]",
+		rigJSON:            "[]",
+		hqSessionsJSON:     orphanSweepSessionListJSON(t),
+		rigSessionsJSON:    orphanSweepSessionListJSON(t),
+		configuredIdentity: "project-alpha/gastown.refinery",
+		orphanID:           "gc-wisp-orphan-contract-9",
+		orphanAssignee:     "project-alpha/gone.worker",
+	})
+	assertOrphanSweepFakeGC(t, env, filepath.Join(binDir, "bash"), fakeGC, gcLog)
+
+	script := coreScriptPath("orphan-sweep.sh")
+	cmd := exec.Command(script)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, orphanSweepFailureContext(out, gcLog))
+	}
+
+	raw, err := os.ReadFile(filepath.Join(cacheDir, "orphan-sweep.cursor"))
+	if err != nil {
+		t.Fatalf("the sweep never persisted its scope cursor under the contract PATH: %v\n%s", err, orphanSweepFailureContext(out, gcLog))
+	}
+	var cursor struct {
+		After *string `json:"after"`
+	}
+	if err := json.Unmarshal(raw, &cursor); err != nil {
+		t.Fatalf("scope cursor written under the contract PATH is not valid JSON: %v\n%s", err, raw)
+	}
+	if cursor.After != nil {
+		t.Fatalf("completed cleanroom walk left the cursor on scope %q", *cursor.After)
+	}
+}
+
+// TestTickBudgetWriteCursorPersistsUnderContractPath drives tb_write_cursor
+// directly under EXACTLY the pinned nine-tool PATH and asserts both the
+// value and the clear writes land. The sweep-level test above covers the
+// call site's clear write; this covers the value path's JSON (the `after`
+// carry-over, with the informational `at` stamp where bash carries the epoch
+// variables — they are shell built-ins, not tools, so the restricted PATH
+// keeps them).
+func TestTickBudgetWriteCursorPersistsUnderContractPath(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", binDir, err)
+	}
+	for _, name := range []string{"bash", "cat", "dirname", "mktemp", "jq", "awk", "grep", "sed", "rm"} {
+		linkTestPathTool(t, binDir, name)
+	}
+	cursorDir := filepath.Join(root, "cursors")
+	if err := os.MkdirAll(cursorDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", cursorDir, err)
+	}
+
+	snippet := fmt.Sprintf(`
+. %q
+tb_write_cursor contract "ga-bead-9"
+cat "$VOXIST_ORDER_CURSOR_DIR/contract.cursor"
+tb_write_cursor contract -
+cat "$VOXIST_ORDER_CURSOR_DIR/contract.cursor"
+`, coreScriptPath("_tick_budget.sh"))
+	cmd := exec.Command(filepath.Join(binDir, "bash"), "-c", snippet)
+	cmd.Env = []string{
+		"PATH=" + binDir,
+		"VOXIST_ORDER_CURSOR_DIR=" + cursorDir,
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("tb_write_cursor failed under the contract PATH: %v\n%s", err, out)
+	}
+	lines := nonEmptyLogLines(string(out))
+	if len(lines) < 2 {
+		t.Fatalf("expected both cursor writes on stdout, got:\n%s", out)
+	}
+	var value, cleared struct {
+		After *string `json:"after"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &value); err != nil {
+		t.Fatalf("value cursor is not valid JSON: %v\n%s", err, out)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &cleared); err != nil {
+		t.Fatalf("cleared cursor is not valid JSON: %v\n%s", err, out)
+	}
+	if value.After == nil || *value.After != "ga-bead-9" {
+		t.Fatalf("value cursor after = %v, want ga-bead-9\n%s", value.After, out)
+	}
+	if cleared.After != nil {
+		t.Fatalf("cleared cursor after = %v, want null\n%s", cleared.After, out)
+	}
+}
+
+// TestTickBudgetTimeoutPreservesGcTrace pins tb_timeout's shell-function
+// seam: timeout(1) execs a PATH binary, so running the traced `gc` function
+// (_bd_trace.sh overrides gc so each bd passthrough writes its JSONL record)
+// through it would silently drop the trace on Linux — where timeout exists —
+// while macOS kept it. A fake timeout on the PATH (present on every host, so
+// this pins the fix everywhere) must never be entered, the wrapped call must
+// still run, and the trace record must land.
+func TestTickBudgetTimeoutPreservesGcTrace(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", binDir, err)
+	}
+	for _, name := range []string{"bash", "cat", "dirname", "mktemp", "jq", "awk", "grep", "sed", "rm"} {
+		linkTestPathTool(t, binDir, name)
+	}
+	writeExecutable(t, filepath.Join(binDir, "gc"), `#!/bin/sh
+printf 'gc-binary-ran\n' >> "$GC_TEST_BIN_LOG"
+`)
+	writeExecutable(t, filepath.Join(binDir, "timeout"), `#!/bin/sh
+printf 'timeout-executed\n' >> "$GC_TEST_BIN_LOG"
+shift
+exec "$@"
+`)
+
+	tracePath := filepath.Join(root, "trace.jsonl")
+	binLog := filepath.Join(root, "bin.log")
+	snippet := fmt.Sprintf(`
+. %q tb-timeout-trace-test
+. %q
+tb_timeout 30 gc bd list
+`, coreScriptPath("_bd_trace.sh"), coreScriptPath("_tick_budget.sh"))
+	cmd := exec.Command(filepath.Join(binDir, "bash"), "-c", snippet)
+	cmd.Env = []string{
+		"PATH=" + binDir,
+		"GC_BD_TRACE_JSON=" + tracePath,
+		"GC_TEST_BIN_LOG=" + binLog,
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("tb_timeout gc call failed: %v\n%s", err, out)
+	}
+
+	binLogData, err := os.ReadFile(binLog)
+	if err != nil {
+		t.Fatalf("ReadFile(bin log): %v\n%s", err, out)
+	}
+	if strings.Contains(string(binLogData), "timeout-executed") {
+		t.Fatalf("tb_timeout exec'd the traced gc function through timeout(1); the bd trace record would be silently dropped on Linux:\n%s", binLogData)
+	}
+	if !strings.Contains(string(binLogData), "gc-binary-ran") {
+		t.Fatalf("the wrapped gc call never ran:\n%s", binLogData)
+	}
+	traceData, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatalf("tb_timeout dropped the bd trace record: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(traceData), "gc-bd") || !strings.Contains(string(traceData), "bd list") {
+		t.Fatalf("trace record = %q, want a gc-bd record for the bd list passthrough", traceData)
+	}
+}
+
 func TestOrphanSweepPreservesProtectedInProgressEphemeralMoleculeWisp(t *testing.T) {
 	tests := []struct {
 		name               string

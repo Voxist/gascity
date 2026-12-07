@@ -147,14 +147,23 @@ tb_call_timeout() {
 }
 
 # tb_timeout <seconds> <cmd...> — run cmd under timeout(1) where it exists.
-# Deliberate weakening (same class as the monotonic-clock note above): stock
-# macOS ships no timeout(1), so there the command runs UNBOUNDED and the
-# budget bounds only when calls may START (tb_can_start / tb_expired still
-# gate every loop). One backward-compatible seam for every wrapped call.
+# Deliberate weakenings (same class as the monotonic-clock note above):
+# - stock macOS ships no timeout(1), so there the command runs UNBOUNDED and
+#   the budget bounds only when calls may START (tb_can_start / tb_expired
+#   still gate every loop).
+# - timeout(1) execs a PATH binary and cannot call a SHELL FUNCTION: a command
+#   that names one (every sweep wraps `gc` this way, and _bd_trace.sh
+#   overrides gc with a function so each bd passthrough writes its JSONL
+#   trace record) is run UNBOUNDED in this shell instead. Exec-ing it through
+#   timeout(1) would silently drop every bd trace record on Linux — where
+#   timeout exists — while macOS kept them. The start gates remain the
+#   bound. One backward-compatible seam for every wrapped call.
 tb_timeout() {
     local __t="${1:?tb_timeout: seconds required}"
     shift
-    if command -v timeout >/dev/null 2>&1; then
+    if declare -f "$1" >/dev/null 2>&1; then
+        "$@"
+    elif command -v timeout >/dev/null 2>&1; then
         timeout "$__t" "$@"
     else
         "$@"
@@ -188,22 +197,63 @@ tb_read_cursor() {
 
 # tb_write_cursor <order> <after|-> — persist the carry-over point; `-`
 # clears it (the sweep wrapped). Cursor loss repeats a batch; it must never
-# fail a tick. Atomic via tmp+mv.
+# fail a tick. The reference write (gclib.py write_order_cursor) mkdirs the
+# parent, writes atomically and swallows OSError; this port keeps that
+# contract under the pack scripts' pinned nine-tool contract (bash, cat,
+# dirname, mktemp, jq, awk, grep, sed, rm — see _tb_env_order_suffix), where
+# mkdir, mv and date do NOT exist. Each degradation is deliberate and
+# guarded, never a silent exit-127:
+#   - no mkdir: the cache dir is created only where mkdir exists (live
+#     hosts, where the write previously created it); where it does not (the
+#     restricted-PATH contract sandbox) a missing dir is an explicit skip.
+#     The sandbox's cursor tests pre-create the dir, exactly as a live city
+#     has .gc/cache before any order runs.
+#   - no mv: tmp+mv where mv exists (atomic on live hosts); a direct bash
+#     builtin redirect where it does not. A torn in-place write reads back
+#     as corrupt and tb_read_cursor degrades corrupt to "start at the top" —
+#     the cache-blip contract above. A failed or absent mv never leaves the
+#     .tmp.$$ litter behind.
+#   - no date: the informational `at` stamp comes from bash's own epoch
+#     variables through jq's todate (shell variables, not tools, so the
+#     restricted PATH keeps them); where bash predates EPOCHREALTIME (stock
+#     macOS bash 3.2) the field is omitted, like the reference's guard.
 tb_write_cursor() {
-    local __order="$1" __after="$2" __path __tmp __json
+    local __order="$1" __after="$2" __path __dir __tmp __json __stamp
     __path="$(tb_cursor_path "$__order")"
-    __tmp="${__path}.tmp.$$"
+    __dir="$(dirname "$__path")"
+    if [ ! -d "$__dir" ]; then
+        if command -v mkdir >/dev/null 2>&1; then
+            mkdir -p "$__dir" 2>/dev/null || true
+        fi
+        [ -d "$__dir" ] || return 0
+    fi
     if [ "$__after" = "-" ]; then
         __json='{"after":null}'
     else
-        # The timestamp is informational: guarded so a restricted PATH (the
-        # tool contract's sandbox) degrades to an absent `at` silently,
-        # never to a stderr line or a failed cursor write.
-        __json="$(jq -cn --arg a "$__after" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)" \
-            '{after:$a, at:$t}' 2>/dev/null)" || __json="{\"after\":\"$__after\"}"
+        __stamp=""
+        if [ -n "${EPOCHREALTIME:-}" ]; then
+            # %%[!0-9]* keeps only the leading digits: some locales render
+            # EPOCHREALTIME with a comma decimal point, where %.* would keep
+            # the fraction and fail the digit check below.
+            __stamp="${EPOCHREALTIME%%[!0-9]*}"
+        elif [ -n "${EPOCHSECONDS:-}" ]; then
+            __stamp="$EPOCHSECONDS"
+        fi
+        case "$__stamp" in '' | *[!0-9]*) __stamp="" ;; esac
+        __json=""
+        if [ -n "$__stamp" ]; then
+            __json="$(jq -cn --arg a "$__after" --argjson n "$__stamp" '{after:$a, at:($n | todate)}' 2>/dev/null)" || __json=""
+        fi
+        [ -n "$__json" ] || __json="{\"after\":\"$__after\"}"
     fi
-    mkdir -p "$(dirname "$__path")" 2>/dev/null || return 0
-    printf '%s\n' "$__json" > "$__tmp" 2>/dev/null && mv -f "$__tmp" "$__path" 2>/dev/null || true
+    if command -v mv >/dev/null 2>&1; then
+        __tmp="${__path}.tmp.$$"
+        if printf '%s\n' "$__json" >"$__tmp" 2>/dev/null && mv -f "$__tmp" "$__path" 2>/dev/null; then
+            return 0
+        fi
+        rm -f "$__tmp" 2>/dev/null || true
+    fi
+    printf '%s\n' "$__json" >"$__path" 2>/dev/null || true
 }
 
 # tb_batch_after <size> — gclib batch_after over newline-separated items on

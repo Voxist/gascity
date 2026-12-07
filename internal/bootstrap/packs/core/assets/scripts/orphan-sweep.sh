@@ -225,7 +225,17 @@ append_hq_scope || exit 0
 SCOPE_CURSOR="$(tb_read_cursor "orphan-sweep")"
 LAST_SCOPE_DONE=""
 RESUMED=1
-[ -n "$SCOPE_CURSOR" ] && RESUMED=0
+if [ -n "$SCOPE_CURSOR" ] && grep -Fxq -- "$SCOPE_CURSOR" <<<"$RIG_NAMES"; then
+    # Resume only from a cursor this tick's rig list can actually match. A
+    # cursor whose scope vanished (the rig was suspended or removed between
+    # ticks, so RIG_NAMES no longer names it) would otherwise never match in
+    # the scan below and skip the ENTIRE rig fan-out for one tick — a silent
+    # deferral, since the controller logs an exec order's output only on a
+    # non-zero exit. Restart at the top instead (tb_batch_after's
+    # unknown-cursor contract): losing the position costs one repeated
+    # batch, never a skipped sweep.
+    RESUMED=0
+fi
 SCOPES_TOTAL=0
 SCOPES_DONE=0
 SCOPE_LOOP_BROKE=0
@@ -234,10 +244,9 @@ while IFS= read -r rig; do
     SCOPES_TOTAL=$((SCOPES_TOTAL + 1))
     if [ "$RESUMED" -eq 0 ]; then
         # Skip everything up to and including the cursor scope: the prior
-        # tick staged it. Resume strictly after it. An unknown cursor (the
-        # rig vanished between ticks) never matches and so restarts at the
-        # top — losing the position costs one repeated batch, never a stuck
-        # sweep.
+        # tick staged it. Resume strictly after it. The cursor was verified
+        # against this tick's rig list when it was read (an unmatched one
+        # restarts at the top), so a match is guaranteed here.
         if [ "$rig" = "$SCOPE_CURSOR" ]; then
             RESUMED=1
         fi

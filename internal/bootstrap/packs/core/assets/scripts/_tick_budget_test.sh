@@ -75,6 +75,27 @@ tb_write_cursor x -
 check "cleared cursor reads empty" "" "$(tb_read_cursor x)"
 check "missing cursor reads empty" "" "$(tb_read_cursor never-written)"
 
+# ── cursor persistence under the pinned nine-tool PATH (vp-um87u) ──
+# mkdir/mv/date are not on the contract; the write must still land there,
+# where every pre-2026-12 write silently aborted on a missing mkdir.
+CONTRACT_BIN="$SANDBOX/contract-bin"
+mkdir -p "$CONTRACT_BIN" "$SANDBOX/cursors-contract"
+for tool in bash cat dirname mktemp jq awk grep sed rm; do
+    ln -sf "$(command -v "$tool")" "$CONTRACT_BIN/$tool"
+done
+CONTRACT_OUT="$(env -i PATH="$CONTRACT_BIN" VOXIST_ORDER_CURSOR_DIR="$SANDBOX/cursors-contract" \
+    "$CONTRACT_BIN/bash" -c '
+. "'"$HERE"'/_tick_budget.sh"
+tb_write_cursor contract "bead-9"
+cat "$VOXIST_ORDER_CURSOR_DIR/contract.cursor"
+tb_write_cursor contract -
+cat "$VOXIST_ORDER_CURSOR_DIR/contract.cursor"
+')"
+check "contract-PATH cursor value" "bead-9" \
+    "$(printf '%s\n' "$CONTRACT_OUT" | sed -n '1p' | jq -r '.after')"
+check "contract-PATH cursor cleared" "null" \
+    "$(printf '%s\n' "$CONTRACT_OUT" | sed -n '2p' | jq -r '.after')"
+
 # ── batch_after: the gclib contract table ──
 ITEMS="a
 b
