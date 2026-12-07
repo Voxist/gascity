@@ -122,6 +122,56 @@ func TestReapClosedBeadWorktrees_UnrecognizedLocationIsProtectedNotDropped(t *te
 	}
 }
 
+func TestReapClosedBeadWorktrees_InRootUnattributableIsProtectedNotDropped(t *testing.T) {
+	// ADR-0089 fail-safe, in-root flavor: a worktree INSIDE a configured root
+	// (here: the rig root itself) whose name carries no bead ID is not a reap
+	// candidate -- but it must still be visible as kept, with a reason and a
+	// skip event, not silently continued. The pre-hardening code dropped this
+	// shape one gate later than the F4 bug did: in scope, then invisible.
+	cityPath, rigRoot := initReapRig(t)
+	rawPath := filepath.Join(rigRoot, "adhoc-scratch") // no bead-ID-shaped segment, not a session home
+	mustGit(t, rigRoot, "worktree", "add", "-b", "gc/scratch", rawPath)
+	mustGit(t, rawPath, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "scratch")
+	wtPath := pathutil.NormalizePathForCompare(rawPath)
+
+	store := beads.NewMemStoreFrom(1, []beads.Bead{}, nil)
+	cfg := reapTestConfig(rigRoot)
+	injectLiveness(t, liveWorktreeState{scanned: true})
+
+	rec := events.NewFake()
+	var stderr bytes.Buffer
+	report := reapClosedBeadWorktrees(cityPath, cfg, map[string]beads.Store{reapTestRigName: store}, nil, false, rec, nil, &stderr)
+
+	if len(report.Reaped) != 0 {
+		t.Fatalf("Reaped = %+v, want none -- an unattributable worktree must never be deleted", report.Reaped)
+	}
+	var protectedHere *reapDecision
+	for i := range report.Protected {
+		if pathutil.NormalizePathForCompare(report.Protected[i].Path) == wtPath {
+			protectedHere = &report.Protected[i]
+		}
+	}
+	if protectedHere == nil {
+		t.Fatalf("unattributable in-root worktree %s silently dropped (neither reaped nor protected) -- ADR-0089 forbids silence\nReaped: %+v\nProtected: %+v",
+			wtPath, report.Reaped, report.Protected)
+	}
+	if protectedHere.Reason == "" {
+		t.Fatalf("Protected entry for %s carries no reason", wtPath)
+	}
+	var sawSkipEvent bool
+	for _, e := range rec.Events {
+		if e.Type == events.BeadWorktreeReapSkipped && e.Payload != nil && bytes.Contains(e.Payload, []byte(wtPath)) {
+			sawSkipEvent = true
+		}
+	}
+	if !sawSkipEvent {
+		t.Fatalf("no %s event recorded for unattributable in-root worktree %s; events=%+v", events.BeadWorktreeReapSkipped, wtPath, rec.Events)
+	}
+	if _, err := os.Stat(rawPath); err != nil {
+		t.Errorf("worktree %s removed from disk (err=%v); must stay", rawPath, err)
+	}
+}
+
 func TestReapClosedBeadWorktrees_InScopeShareIsComplete(t *testing.T) {
 	// AC4's spirit without the external census tooling: every worktree git
 	// worktree list knows about for this rig (besides the main tree itself)

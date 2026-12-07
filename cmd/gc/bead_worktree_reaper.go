@@ -235,6 +235,25 @@ func reapClosedBeadWorktrees(
 			// to whichever root actually contains this path.
 			beadID := extractBeadIDFromWorktreePath(cfg, matchedRoot, worktreePath)
 			if beadID == "" {
+				// ADR-0089 fail-safe: inside a managed root but attributable to
+				// no bead (agent-provider worktrees, ad-hoc checkouts). Never a
+				// reap candidate, but it must be VISIBLE as kept — a silent
+				// drop here would recreate the F4 bug one gate later, where
+				// silence reads as "nothing to do" instead of "cannot see".
+				// shouldSurface dedupes across passes, so a stable unknown
+				// path surfaces once per reason change, not every cycle.
+				reason := "no bead ID derivable from path (kept: not attributable to a bead)"
+				branch, _ := git.New(worktreePath).CurrentBranch()
+				if skips.shouldSurface(worktreePath, reason) {
+					fmt.Fprintf(stderr, //nolint:errcheck
+						"reapClosedBeadWorktrees: protecting %s (%s)\n",
+						worktreePath, reason,
+					)
+					recordReapSkipped(rec, "", worktreePath, rigName, reason)
+				}
+				report.Protected = append(report.Protected, reapDecision{
+					BeadID: "", Path: worktreePath, Rig: rigName, Branch: branch, Reason: reason,
+				})
 				continue
 			}
 
