@@ -61,6 +61,16 @@ func TestIntegrationSuiteListsEveryPackageTheIntegrationBuildChanges(t *testing.
 		"gated/a_test.go":                    "package gated\n\nfunc TestX(t *testing.T) {\n\tprocessgrouptest.RequireRealProcessSignals(t)\n}\n",
 		"herdr/BUILD.bazel":                  goTestBuild("herdr_test"),
 		"herdr/a_test.go":                    "package herdr\n\nfunc TestX(t *testing.T) {\n\therdrtest.RequireLive(t)\n}\n",
+		// The SkipReason gate's direct form (internal/runtime/herdr's
+		// requireLiveHerdr): a package-local wrapper calls SkipReason with the
+		// real binary's presence, so the GC_FAST_UNIT=0 decision still lives in
+		// herdrtest. Qualifies like RequireLive does.
+		"herdrskip/BUILD.bazel":              goTestBuild("herdrskip_test"),
+		"herdrskip/a_test.go":                "package herdrskip\n\nfunc requireLive(t *testing.T) {\n\tif reason := herdrtest.SkipReason(testing.Short(), herdrInstalled, os.Getenv(\"GC_FAST_UNIT\"), os.Getenv(\"GC_HERDR_LIVE_TESTS\")); reason != \"\" {\n\t\tt.Skip(reason)\n\t}\n}\n",
+		// herdrtest's own unit tests call SkipReason bare (same package, no
+		// prefix) and do not read the env as a gate: not the tier.
+		"skipself/BUILD.bazel":               goTestBuild("skipself_test"),
+		"skipself/a_test.go":                 "package skipself\n\nfunc TestSkipReason(t *testing.T) {\n\t_ = SkipReason(false, true, \"\", \"\")\n}\n",
 		"plain/BUILD.bazel":                  goTestBuild("plain_test"),
 		"plain/a_test.go":                    "package plain\n\nconst s = \"processgrouptest.RequireRealProcessSignals(t)\"\n",
 		"othertag/BUILD.bazel":               goTestBuild("othertag_test"),
@@ -87,6 +97,7 @@ func TestIntegrationSuiteListsEveryPackageTheIntegrationBuildChanges(t *testing.
 		"//either:either_test",
 		"//gated:gated_test",
 		"//herdr:herdr_test",
+		"//herdrskip:herdrskip_test",
 		"//library:library_test",
 		"//tagged:tagged_integration_solo_tests",
 		"//tagged:tagged_more_test",
@@ -99,7 +110,7 @@ func TestIntegrationSuiteListsEveryPackageTheIntegrationBuildChanges(t *testing.
 	if strings.Contains(got, "//tagged:tagged_other_tests") {
 		t.Errorf("suite lists a test_suite not named *_integration_solo_tests:\n%s", got)
 	}
-	for _, pkg := range []string{"plain", "othertag", "fixture", "own", "nobuild", "test/integration", "test/acceptance"} {
+	for _, pkg := range []string{"plain", "othertag", "fixture", "own", "nobuild", "skipself", "test/integration", "test/acceptance"} {
 		if strings.Contains(got, "\"//"+pkg) {
 			t.Errorf("suite lists %s:\n%s", pkg, got)
 		}
