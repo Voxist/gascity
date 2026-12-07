@@ -745,15 +745,22 @@ func isCanonicalWorkflowRoot(wb beads.Bead) bool {
 //     store that cannot fence the write is refused and logged rather than
 //     written blind.
 //
-// On success it then records worktree custody (ADR-0089 D1): a bead returned
-// to the pool must not silently abandon a worktree. The custody evaluation is
-// advisory and best-effort — it can stamp gc.salvage_required and emit an
-// event, but it never blocks or undoes the release above (pool liveness must
-// not be held hostage to git I/O).
+// ADR-0089 D1 rides the same write: the worktree-custody predicate is
+// evaluated BEFORE the release (worktreeCustodyFinding, on the same inputs —
+// wb.Metadata and the worktree's git state — a post-release evaluation would
+// read), and when it does not hold the release write itself carries
+// gc.salvage_required=1 in its revision-fenced metadata. The stamp therefore
+// lands only on a bead this release actually released; a re-claim that wins
+// the race fails the fence and is never stamped. The evaluation is advisory
+// and best-effort — it never blocks or undoes the release (pool liveness must
+// not be held hostage to git I/O); it only decides what the release write
+// carries, and on success the accompanying bead.worktree.salvage_required
+// event fires.
 func releaseOrphanedPoolAssignment(store beads.Store, wb beads.Bead, clearDetached bool, rec events.Recorder) bool {
 	if store == nil || strings.TrimSpace(wb.ID) == "" {
 		return false
 	}
+	stampWorkDir, stampBranch, stampReason, stampPending := worktreeCustodyFinding(wb)
 	released := func() bool {
 		update := beads.UpdateOpts{
 			Assignee: stringPtr(""),
@@ -762,6 +769,9 @@ func releaseOrphanedPoolAssignment(store beads.Store, wb beads.Bead, clearDetach
 		}
 		if clearDetached {
 			update.Metadata[detachedProbeMetadataKey] = ""
+		}
+		if stampPending {
+			update.Metadata[beadmeta.SalvageRequiredMetadataKey] = "1"
 		}
 		if released, handled, err := releaseWorkAssignmentIfRevisionMatches(store, wb, update); handled {
 			if err != nil {
@@ -774,7 +784,38 @@ func releaseOrphanedPoolAssignment(store beads.Store, wb beads.Bead, clearDetach
 		// dead gc.detached bypass it: a group left in that gap is exposed on a
 		// claimable bead, and a probe left by a failed second write rides into the
 		// next claim. The fenced fallback clears status, assignee, and metadata in
-		// one write.
+		// one write. A stamp-pending bead bypasses it too: that second write has
+		// no fence (clearReleasedPoolAssignmentMetadata), so a stamp riding it
+		// could land after a re-claim — exactly the race the fenced metadata
+		// exists to prevent. The fenced fallback takes it first.
+		if !stampPending && !beadHasActiveContinuationGroup(wb) && !clearDetached {
+			if released, handled := releasePoolAssignmentIfCurrent(store, wb); handled {
+				if !released {
+					return false
+				}
+				clearReleasedPoolAssignmentMetadata(store, wb.ID)
+				return true
+			}
+		}
+		released, outcome := releasePoolAssignmentWithRecheck(store, wb, clearDetached, stampPending)
+		if released || outcome != fencedReleaseRefused {
+			// Applied, or the bead moved under us (Changed/Lost: a re-claim
+			// landed) — either way this tick's decision is final. Changed/Lost in
+			// particular must not fall through to another release path: the bead
+			// now belongs to a new claimant.
+			return released
+		}
+		// fencedReleaseRefused: the store cannot fence the release write. A
+		// stamp-pending bead still releases through the legacy tier — the
+		// release is never blocked on custody (ADR-0089 D1) — but the stamp is
+		// dropped, not written unfenced: ReleaseIfCurrent swaps only
+		// status/assignee and the follow-up metadata write has no fence, so a
+		// stamp riding it could mark a bead a new claimant already owns. The
+		// salvage_required event below still fires: the custody condition is
+		// real and the patrol reads it from the event stream.
+		if stampPending {
+			log.Printf("releaseOrphanedPoolAssignments: %s needs %s=1 but the store cannot fence the release write; releasing without the stamp", wb.ID, beadmeta.SalvageRequiredMetadataKey)
+		}
 		if !beadHasActiveContinuationGroup(wb) && !clearDetached {
 			if released, handled := releasePoolAssignmentIfCurrent(store, wb); handled {
 				if !released {
@@ -784,55 +825,50 @@ func releaseOrphanedPoolAssignment(store beads.Store, wb beads.Bead, clearDetach
 				return true
 			}
 		}
-		return releasePoolAssignmentWithRecheck(store, wb, clearDetached)
+		return false
 	}()
-	if released {
-		// ADR-0089 D1: the release above is final and is never rolled back or
-		// blocked on this — pool liveness must not be held hostage to git I/O.
-		// This only records, after the fact, whether the worktree this bead
-		// leaves behind was actually disposable.
-		recordWorktreeCustodyOnRelease(store, wb, rec)
+	if released && stampPending {
+		emitSalvageRequiredEvent(rec, wb.ID, stampWorkDir, stampBranch, stampReason)
 	}
 	return released
 }
 
-// recordWorktreeCustodyOnRelease implements ADR-0089 D1: a bead returned to
-// the pool must not silently abandon a worktree. Advisory only, and best-
-// effort — a failure here never un-releases the bead (see the caller).
+// worktreeCustodyFinding implements ADR-0089 D1's evaluation half: a bead
+// returned to the pool must not silently abandon a worktree. Advisory only,
+// and best-effort — the caller never blocks or un-releases on this.
 //
 // If wb names a worktree that still exists on disk, evaluate ADR-0088's
 // containment predicate (HEAD reachable from its own origin branch, AND a
-// clean tree). When it holds, the worktree is disposable and nothing is
-// recorded (ADR-0089 AC2: no false positives). When it does not — or when the
+// clean tree). When it holds, the worktree is disposable and stampPending is
+// false (ADR-0089 AC2: no false positives). When it does not — or when the
 // predicate itself cannot be evaluated, which is exactly the kind of
 // ambiguous signal ADR-0089's fail-safe constraint says must resolve toward
-// "needs a look" rather than silently toward "fine" — the bead is stamped
-// gc.salvage_required=1 and a bead.worktree.salvage_required event fires.
-// That stamp is the durable, queryable surface a patrol or operator uses to
-// find these worktrees, replacing a full worktree scan every cycle.
-func recordWorktreeCustodyOnRelease(store beads.Store, wb beads.Bead, rec events.Recorder) {
-	if rec == nil {
-		rec = events.Discard
-	}
-	workDir := strings.TrimSpace(wb.Metadata[beadmeta.WorkDirMetadataKey])
+// "needs a look" rather than silently toward "fine" — stampPending is true
+// and the caller carries gc.salvage_required=1 on the release write's fenced
+// metadata plus the accompanying bead.worktree.salvage_required event. That
+// stamp is the durable, queryable surface the ADR-0089 D3/D4 patrol and
+// operators use to find these worktrees, replacing a full worktree scan every
+// cycle. stampPending is also false when wb records no worktree at all, or
+// records one already gone from disk — absence is not ambiguity: a stale
+// metadata pointer to a worktree that was already cleaned up is not itself a
+// custody hazard.
+func worktreeCustodyFinding(wb beads.Bead) (workDir, branch, reason string, stampPending bool) {
+	workDir = strings.TrimSpace(wb.Metadata[beadmeta.WorkDirMetadataKey])
 	if workDir == "" {
 		workDir = strings.TrimSpace(wb.Metadata[beadmeta.LegacyWorkDirMetadataKey])
 	}
 	if workDir == "" {
-		return
+		return "", "", "", false
 	}
 	if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
-		// Nothing on disk to salvage. This is absence, not ambiguity: a stale
-		// metadata pointer to a worktree that was already cleaned up is not
-		// itself a custody hazard.
-		return
+		return "", "", "", false
 	}
-	branch := strings.TrimSpace(wb.Metadata[beadmeta.WorkBranchMetadataKey])
-	ok, reason := worktreeContainmentHolds(workDir, branch)
+	branch = strings.TrimSpace(wb.Metadata[beadmeta.WorkBranchMetadataKey])
+	ok, holdReason := worktreeContainmentHolds(workDir, branch)
 	if ok {
-		return
+		return "", "", "", false
 	}
-	stampSalvageRequired(store, wb.ID, workDir, branch, reason, rec)
+	return workDir, branch, holdReason, true
 }
 
 // worktreeContainmentHolds evaluates ADR-0088's containment predicate for one
@@ -864,17 +900,14 @@ func worktreeContainmentHolds(workDir, branch string) (bool, string) {
 	return true, ""
 }
 
-// stampSalvageRequired writes gc.salvage_required=1 on id (merged into
-// existing metadata, never replacing it — see clearReleasedPoolAssignmentMetadata
-// for the same convention) and emits the accompanying event. Both steps are
-// best-effort: a failure here is logged, not propagated, because the release
-// this follows has already happened and must not be undone by a bookkeeping
-// failure.
-func stampSalvageRequired(store beads.Store, id, workDir, branch, reason string, rec events.Recorder) {
-	if err := store.Update(id, beads.UpdateOpts{
-		Metadata: map[string]string{beadmeta.SalvageRequiredMetadataKey: "1"},
-	}); err != nil {
-		log.Printf("releaseOrphanedPoolAssignment: stamping %s=1 on %s failed: %v", beadmeta.SalvageRequiredMetadataKey, id, err)
+// emitSalvageRequiredEvent records the bead.worktree.salvage_required event
+// for a bead whose release carried — or, on a store that could not fence the
+// release write, should have carried — gc.salvage_required=1. Best-effort: a
+// failure here is logged, not propagated, because the release this follows has
+// already happened and must not be undone by a bookkeeping failure.
+func emitSalvageRequiredEvent(rec events.Recorder, id, workDir, branch, reason string) {
+	if rec == nil {
+		rec = events.Discard
 	}
 	raw, err := json.Marshal(events.BeadWorktreeSalvageRequiredPayload{
 		BeadID: id, Path: workDir, Branch: branch, Reason: reason,
@@ -955,7 +988,10 @@ func releasePoolAssignmentIfCurrent(store beads.Store, wb beads.Bead) (released,
 // does not undo the release: stale affinity keys are overwritten on the next
 // assignment. Metadata a failed clear must not leave behind (a continuation
 // group, a dead gc.detached) never reaches this write: such releases take
-// releasePoolAssignmentWithRecheck.
+// releasePoolAssignmentWithRecheck. So does the ADR-0089 D1 salvage stamp:
+// this write has no fence, and a gc.salvage_required landing here could mark
+// a bead a re-claim already owns — stamp-pending releases take the fenced
+// write first (see releaseOrphanedPoolAssignment).
 func clearReleasedPoolAssignmentMetadata(store beads.Store, id string) {
 	metadata := clearedSessionAffinityMetadata()
 	if err := store.Update(id, beads.UpdateOpts{Metadata: metadata}); err != nil {
@@ -966,19 +1002,25 @@ func clearReleasedPoolAssignmentMetadata(store beads.Store, id string) {
 // releasePoolAssignmentWithRecheck is the release for snapshots
 // ReleaseIfCurrent cannot take: open-status strands (#2793), assignee-less
 // in_progress recovery, continuation-group beads (beadHasActiveContinuationGroup),
-// releases that clear a dead gc.detached, and stores without the verb. It
-// writes status, assignee and the metadata as ONE write fenced on the
-// snapshot's (status, assignee) (releaseAssignmentFenced): bd's guarded update
-// on BdStore, otherwise an UpdateIfMatch on a live re-read's revision. A claim
-// that lands after the snapshot fails the fence and is kept; the next sweep
-// decides again.
+// releases that clear a dead gc.detached, beads whose release must carry
+// gc.salvage_required (stampSalvage: the legacy tier's follow-up metadata
+// write has no fence, so the stamp rides this fenced write instead), and
+// stores without the verb. It writes status, assignee and the metadata as ONE
+// write fenced on the snapshot's (status, assignee) (releaseAssignmentFenced):
+// bd's guarded update on BdStore, otherwise an UpdateIfMatch on a live
+// re-read's revision. A claim that lands after the snapshot fails the fence
+// and is kept; the next sweep decides again — and the stamp, riding the same
+// write, is never left behind on a bead a new claimant already owns.
 //
 // A store that can fence neither way (a bd without --if-status/--if-assignee,
 // a legacy SQLite layout, the exec store) is refused and logged, never released
 // by an unconditional write: a clobbered claim reads back empty and leaves no
 // trace. Such a bead stays assigned until the store can fence or, for a release
-// that need not be one write, its snapshot fits ReleaseIfCurrent.
-func releasePoolAssignmentWithRecheck(store beads.Store, wb beads.Bead, clearDetached bool) bool {
+// that need not be one write, its snapshot fits ReleaseIfCurrent. The returned
+// outcome lets releaseOrphanedPoolAssignment tell that refusal (which may fall
+// back to the legacy tier, minus any stamp) from Changed/Lost (a re-claim
+// landed; the bead must not be released on any path this tick).
+func releasePoolAssignmentWithRecheck(store beads.Store, wb beads.Bead, clearDetached, stampSalvage bool) (bool, fencedReleaseOutcome) {
 	opts := beads.UpdateOpts{
 		Assignee: stringPtr(""),
 		Status:   stringPtr("open"),
@@ -987,12 +1029,15 @@ func releasePoolAssignmentWithRecheck(store beads.Store, wb beads.Bead, clearDet
 	if clearDetached {
 		opts.Metadata[detachedProbeMetadataKey] = ""
 	}
+	if stampSalvage {
+		opts.Metadata[beadmeta.SalvageRequiredMetadataKey] = "1"
+	}
 	outcome, err := releaseAssignmentFenced(store, wb, opts)
 	switch {
 	case err != nil:
 		log.Printf("releaseOrphanedPoolAssignments: releasing orphaned pool assignment %s: %v", wb.ID, err)
 	case outcome == fencedReleaseApplied:
-		return true
+		return true, outcome
 	case outcome == fencedReleaseChanged:
 		log.Printf("releaseOrphanedPoolAssignments: skipping release for %s: assignment changed between staleness check and release write", wb.ID)
 	case outcome == fencedReleaseLost:
@@ -1000,7 +1045,7 @@ func releasePoolAssignmentWithRecheck(store beads.Store, wb beads.Bead, clearDet
 	default:
 		log.Printf("releaseOrphanedPoolAssignments: refusing to release %s: the store cannot release it conditionally", wb.ID)
 	}
-	return false
+	return false, outcome
 }
 
 func liveOpenSessionAssignmentExists(store beads.Store, assignee string) bool {

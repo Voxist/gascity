@@ -86,6 +86,47 @@ func TestReleaseOrphanedPoolAssignment_StampsSalvageRequiredOnUnpushedWork(t *te
 	}
 }
 
+func TestReleaseOrphanedPoolAssignment_StampsSalvageRequiredOnNeverPushedWork(t *testing.T) {
+	_, rigRoot := initReapRig(t)
+	// The never-pushed shape (unparam: custodyTestWorktree's push=false): no
+	// origin/<branch> exists at all, so the predicate's IsAncestor check
+	// errors — the fail-safe reason path. ADR-0089's constraint says an
+	// unevaluable predicate resolves toward "needs a look", so this must
+	// stamp exactly like unpushed work does.
+	wtPath, branch := custodyTestWorktree(t, rigRoot, "ga-neverpush1", false)
+
+	store := beads.NewMemStore()
+	wb, err := store.Create(custodyTestBead("ga-neverpush1", wtPath, branch))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	rec := events.NewFake()
+
+	if !releaseOrphanedPoolAssignment(store, wb, false, rec) {
+		t.Fatalf("release reported failure; ADR-0089 D1 must never block release on custody")
+	}
+
+	got, err := store.Get(wb.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Status != "open" || got.Assignee != "" {
+		t.Fatalf("release did not happen: status=%q assignee=%q", got.Status, got.Assignee)
+	}
+	if got.Metadata[beadmeta.SalvageRequiredMetadataKey] != "1" {
+		t.Fatalf("%s = %q, want \"1\" (a worktree whose push state cannot be evaluated must stamp, not pass silently)", beadmeta.SalvageRequiredMetadataKey, got.Metadata[beadmeta.SalvageRequiredMetadataKey])
+	}
+	var found bool
+	for _, e := range rec.Events {
+		if e.Type == events.BeadWorktreeSalvageRequired && e.Subject == wb.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no %s event recorded for %s; events=%+v", events.BeadWorktreeSalvageRequired, wb.ID, rec.Events)
+	}
+}
+
 func TestReleaseOrphanedPoolAssignment_NoStampWhenContainedAndClean(t *testing.T) {
 	_, rigRoot := initReapRig(t)
 	wtPath, branch := custodyTestWorktree(t, rigRoot, "ga-clean1", true)

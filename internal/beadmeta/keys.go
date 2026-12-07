@@ -308,11 +308,14 @@ const (
 	// SalvageRequiredMetadataKey (ADR-0089 D1) marks a bead that was returned
 	// to the pool while its worktree's ADR-0088 containment predicate did not
 	// hold (unpushed work, dirty tree, or an unreadable git state) — the
-	// durable, queryable surface a patrol or operator uses to find worktrees
-	// that need a human look, replacing a full worktree scan every cycle.
-	// Stamped by releaseOrphanedPoolAssignment; never read by any routing
-	// path (it is advisory only, see the bead.worktree.salvage_required
-	// event this accompanies).
+	// durable, queryable surface the ADR-0089 D3/D4 worktree-custody patrol
+	// (and, until that patrol ships, an operator) queries to find worktrees
+	// that need a human look, replacing a full worktree scan every cycle. The
+	// patrol is also this key's clearer: it removes the stamp when it has
+	// triaged the worktree (salvaged, or confirmed disposable). Nothing on any
+	// routing path reads or clears it (it is advisory only, see the
+	// bead.worktree.salvage_required event this accompanies). Written only by
+	// releaseOrphanedPoolAssignment, on the release write's fenced metadata.
 	SalvageRequiredMetadataKey = "gc.salvage_required"
 	ScopeKindMetadataKey       = "gc.scope_kind"
 	ScopeNameMetadataKey       = "gc.scope_name"
