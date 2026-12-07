@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -15,6 +18,8 @@ import (
 	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
+	"github.com/gastownhall/gascity/internal/events"
+	"github.com/gastownhall/gascity/internal/git"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/sling"
 	"github.com/gastownhall/gascity/internal/sourceworkflow"
@@ -160,6 +165,7 @@ func releaseOrphanedPoolAssignmentsWhenSnapshotsComplete(
 	protectedWakeWork map[storeScopedBeadKey]struct{},
 	recordPhase func(TraceSiteCode, string, time.Time, map[string]any),
 	keeps *deadAssigneeKeepLog,
+	rec events.Recorder,
 ) []releasedPoolAssignment {
 	// Partial input snapshots can make active work look orphaned for this
 	// tick only: missing work affects drain decisions, and missing sessions
@@ -167,7 +173,7 @@ func releaseOrphanedPoolAssignmentsWhenSnapshotsComplete(
 	if result.snapshotQueryPartial() {
 		return nil
 	}
-	return releaseOrphanedPoolAssignments(store, sessionStore, cfg, cityPath, openSessionInfos, result.AssignedWorkBeads, result.AssignedWorkStores, result.AssignedWorkStoreRefs, rigStores, protectedWakeWork, recordPhase, keeps)
+	return releaseOrphanedPoolAssignments(store, sessionStore, cfg, cityPath, openSessionInfos, result.AssignedWorkBeads, result.AssignedWorkStores, result.AssignedWorkStoreRefs, rigStores, protectedWakeWork, recordPhase, keeps, rec)
 }
 
 // protectedWakeWorkKeys indexes the wake-candidate slice by store ref + bead ID
@@ -234,6 +240,7 @@ func releaseOrphanedPoolAssignments(
 	protectedWakeWork map[storeScopedBeadKey]struct{},
 	recordPhase func(TraceSiteCode, string, time.Time, map[string]any),
 	keepLog *deadAssigneeKeepLog, // nil: log every keep
+	rec events.Recorder,
 ) []releasedPoolAssignment {
 	if store == nil || cfg == nil || len(assignedWorkBeads) == 0 {
 		return nil
@@ -409,7 +416,7 @@ func releaseOrphanedPoolAssignments(
 		}
 		// The verb's route guard is the one this sweep's pre-filter lacks:
 		// an expanded workflow root's run_target is no lane (NEW-5).
-		if out := releaseListed([]seatWorkHit{{store: ownerStore, bead: wb}}, releaseOrphan, releaseSeat{}, cfg, ReleaseOpts{}); len(out.Released) == 0 {
+		if out := releaseListed([]seatWorkHit{{store: ownerStore, bead: wb}}, releaseOrphan, releaseSeat{}, cfg, ReleaseOpts{Rec: rec}); len(out.Released) == 0 {
 			keepLog.log(wb.ID, assignee, out.Why[wb.ID])
 			continue
 		}
@@ -501,6 +508,7 @@ func releaseConfirmedOrphanSessionWork(
 	assignedWorkBeads []beads.Bead,
 	assignedWorkStores []beads.Store,
 	info session.Info,
+	rec events.Recorder,
 ) []releasedPoolAssignment {
 	if cfg == nil || store == nil || len(assignedWorkBeads) == 0 {
 		return nil
@@ -528,7 +536,7 @@ func releaseConfirmedOrphanSessionWork(
 			}
 			continue
 		}
-		if out := releaseListed([]seatWorkHit{{store: ownerStore, bead: wb}}, releaseOrphan, seat, cfg, ReleaseOpts{}); len(out.Released) > 0 {
+		if out := releaseListed([]seatWorkHit{{store: ownerStore, bead: wb}}, releaseOrphan, seat, cfg, ReleaseOpts{Rec: rec}); len(out.Released) > 0 {
 			released = append(released, releasedPoolAssignment{ID: wb.ID, Index: i})
 		}
 	}
@@ -736,40 +744,185 @@ func isCanonicalWorkflowRoot(wb beads.Bead) bool {
 //     the dead probe, and once that probe's socket is gone, hold for good. A
 //     store that cannot fence the write is refused and logged rather than
 //     written blind.
-func releaseOrphanedPoolAssignment(store beads.Store, wb beads.Bead, clearDetached bool) bool {
+//
+// ADR-0089 D1 rides the same write: the worktree-custody predicate is
+// evaluated BEFORE the release (worktreeCustodyFinding, on the same inputs —
+// wb.Metadata and the worktree's git state — a post-release evaluation would
+// read), and when it does not hold the release write itself carries
+// gc.salvage_required=1 in its revision-fenced metadata. The stamp therefore
+// lands only on a bead this release actually released; a re-claim that wins
+// the race fails the fence and is never stamped. The evaluation is advisory
+// and best-effort — it never blocks or undoes the release (pool liveness must
+// not be held hostage to git I/O); it only decides what the release write
+// carries, and on success the accompanying bead.worktree.salvage_required
+// event fires.
+func releaseOrphanedPoolAssignment(store beads.Store, wb beads.Bead, clearDetached bool, rec events.Recorder) bool {
 	if store == nil || strings.TrimSpace(wb.ID) == "" {
 		return false
 	}
-	update := beads.UpdateOpts{
-		Assignee: stringPtr(""),
-		Status:   stringPtr("open"),
-		Metadata: clearedSessionAffinityMetadata(),
-	}
-	if clearDetached {
-		update.Metadata[detachedProbeMetadataKey] = ""
-	}
-	if released, handled, err := releaseWorkAssignmentIfRevisionMatches(store, wb, update); handled {
-		if err != nil {
-			log.Printf("releaseOrphanedPoolAssignments: %v", err)
+	stampWorkDir, stampBranch, stampReason, stampPending := worktreeCustodyFinding(wb)
+	released := func() bool {
+		update := beads.UpdateOpts{
+			Assignee: stringPtr(""),
+			Status:   stringPtr("open"),
+			Metadata: clearedSessionAffinityMetadata(),
 		}
-		return released
-	}
-	// On the legacy path, ReleaseIfCurrent swaps only status/assignee, so the
-	// metadata clear rides a second write. A continuation-group bead and a
-	// dead gc.detached bypass it: a group left in that gap is exposed on a
-	// claimable bead, and a probe left by a failed second write rides into the
-	// next claim. The fenced fallback clears status, assignee, and metadata in
-	// one write.
-	if !beadHasActiveContinuationGroup(wb) && !clearDetached {
-		if released, handled := releasePoolAssignmentIfCurrent(store, wb); handled {
-			if !released {
-				return false
+		if clearDetached {
+			update.Metadata[detachedProbeMetadataKey] = ""
+		}
+		if stampPending {
+			update.Metadata[beadmeta.SalvageRequiredMetadataKey] = "1"
+		}
+		if released, handled, err := releaseWorkAssignmentIfRevisionMatches(store, wb, update); handled {
+			if err != nil {
+				log.Printf("releaseOrphanedPoolAssignments: %v", err)
 			}
-			clearReleasedPoolAssignmentMetadata(store, wb.ID)
-			return true
+			return released
 		}
+		// On the legacy path, ReleaseIfCurrent swaps only status/assignee, so the
+		// metadata clear rides a second write. A continuation-group bead and a
+		// dead gc.detached bypass it: a group left in that gap is exposed on a
+		// claimable bead, and a probe left by a failed second write rides into the
+		// next claim. The fenced fallback clears status, assignee, and metadata in
+		// one write. A stamp-pending bead bypasses it too: that second write has
+		// no fence (clearReleasedPoolAssignmentMetadata), so a stamp riding it
+		// could land after a re-claim — exactly the race the fenced metadata
+		// exists to prevent. The fenced fallback takes it first.
+		if !stampPending && !beadHasActiveContinuationGroup(wb) && !clearDetached {
+			if released, handled := releasePoolAssignmentIfCurrent(store, wb); handled {
+				if !released {
+					return false
+				}
+				clearReleasedPoolAssignmentMetadata(store, wb.ID)
+				return true
+			}
+		}
+		released, outcome := releasePoolAssignmentWithRecheck(store, wb, clearDetached, stampPending)
+		if released || outcome != fencedReleaseRefused {
+			// Applied, or the bead moved under us (Changed/Lost: a re-claim
+			// landed) — either way this tick's decision is final. Changed/Lost in
+			// particular must not fall through to another release path: the bead
+			// now belongs to a new claimant.
+			return released
+		}
+		// fencedReleaseRefused: the store cannot fence the release write. A
+		// stamp-pending bead still releases through the legacy tier — the
+		// release is never blocked on custody (ADR-0089 D1) — but the stamp is
+		// dropped, not written unfenced: ReleaseIfCurrent swaps only
+		// status/assignee and the follow-up metadata write has no fence, so a
+		// stamp riding it could mark a bead a new claimant already owns. The
+		// salvage_required event below still fires: the custody condition is
+		// real and the patrol reads it from the event stream.
+		if stampPending {
+			log.Printf("releaseOrphanedPoolAssignments: %s needs %s=1 but the store cannot fence the release write; releasing without the stamp", wb.ID, beadmeta.SalvageRequiredMetadataKey)
+		}
+		if !beadHasActiveContinuationGroup(wb) && !clearDetached {
+			if released, handled := releasePoolAssignmentIfCurrent(store, wb); handled {
+				if !released {
+					return false
+				}
+				clearReleasedPoolAssignmentMetadata(store, wb.ID)
+				return true
+			}
+		}
+		return false
+	}()
+	if released && stampPending {
+		emitSalvageRequiredEvent(rec, wb.ID, stampWorkDir, stampBranch, stampReason)
 	}
-	return releasePoolAssignmentWithRecheck(store, wb, clearDetached)
+	return released
+}
+
+// worktreeCustodyFinding implements ADR-0089 D1's evaluation half: a bead
+// returned to the pool must not silently abandon a worktree. Advisory only,
+// and best-effort — the caller never blocks or un-releases on this.
+//
+// If wb names a worktree that still exists on disk, evaluate ADR-0088's
+// containment predicate (HEAD reachable from its own origin branch, AND a
+// clean tree). When it holds, the worktree is disposable and stampPending is
+// false (ADR-0089 AC2: no false positives). When it does not — or when the
+// predicate itself cannot be evaluated, which is exactly the kind of
+// ambiguous signal ADR-0089's fail-safe constraint says must resolve toward
+// "needs a look" rather than silently toward "fine" — stampPending is true
+// and the caller carries gc.salvage_required=1 on the release write's fenced
+// metadata plus the accompanying bead.worktree.salvage_required event. That
+// stamp is the durable, queryable surface the ADR-0089 D3/D4 patrol and
+// operators use to find these worktrees, replacing a full worktree scan every
+// cycle. stampPending is also false when wb records no worktree at all, or
+// records one already gone from disk — absence is not ambiguity: a stale
+// metadata pointer to a worktree that was already cleaned up is not itself a
+// custody hazard.
+func worktreeCustodyFinding(wb beads.Bead) (workDir, branch, reason string, stampPending bool) {
+	workDir = strings.TrimSpace(wb.Metadata[beadmeta.WorkDirMetadataKey])
+	if workDir == "" {
+		workDir = strings.TrimSpace(wb.Metadata[beadmeta.LegacyWorkDirMetadataKey])
+	}
+	if workDir == "" {
+		return "", "", "", false
+	}
+	if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
+		return "", "", "", false
+	}
+	branch = strings.TrimSpace(wb.Metadata[beadmeta.WorkBranchMetadataKey])
+	ok, holdReason := worktreeContainmentHolds(workDir, branch)
+	if ok {
+		return "", "", "", false
+	}
+	return workDir, branch, holdReason, true
+}
+
+// worktreeContainmentHolds evaluates ADR-0088's containment predicate for one
+// worktree: its HEAD must be reachable from its own remote-tracking branch
+// (i.e. every commit in it has been pushed) AND its tree must be clean. Any
+// error evaluating either half is reported as "does not hold" with the error
+// as the reason — ADR-0089's fail-safe constraint is that an unreadable
+// worktree resolves toward "needs a look", never toward silently treating it
+// as disposable.
+func worktreeContainmentHolds(workDir, branch string) (bool, string) {
+	g := git.New(workDir)
+	status, err := g.StatusPorcelain()
+	if err != nil {
+		return false, fmt.Sprintf("worktree status unreadable: %v", err)
+	}
+	if strings.TrimSpace(status) != "" {
+		return false, "worktree has uncommitted or untracked changes"
+	}
+	if branch == "" {
+		return false, "no branch recorded for this worktree"
+	}
+	ancestor, err := g.IsAncestor("HEAD", "origin/"+branch)
+	if err != nil {
+		return false, fmt.Sprintf("checking push state against origin/%s: %v", branch, err)
+	}
+	if !ancestor {
+		return false, fmt.Sprintf("worktree HEAD is not reachable from origin/%s (unpushed work)", branch)
+	}
+	return true, ""
+}
+
+// emitSalvageRequiredEvent records the bead.worktree.salvage_required event
+// for a bead whose release carried — or, on a store that could not fence the
+// release write, should have carried — gc.salvage_required=1. Best-effort: a
+// failure here is logged, not propagated, because the release this follows has
+// already happened and must not be undone by a bookkeeping failure.
+func emitSalvageRequiredEvent(rec events.Recorder, id, workDir, branch, reason string) {
+	if rec == nil {
+		rec = events.Discard
+	}
+	raw, err := json.Marshal(events.BeadWorktreeSalvageRequiredPayload{
+		BeadID: id, Path: workDir, Branch: branch, Reason: reason,
+	})
+	if err != nil {
+		log.Printf("releaseOrphanedPoolAssignment: marshaling salvage_required payload for %s: %v", id, err)
+		return
+	}
+	rec.Record(events.Event{
+		Type:    events.BeadWorktreeSalvageRequired,
+		Actor:   "gc",
+		Subject: id,
+		Message: fmt.Sprintf("worktree custody at risk on release: %s (%s)", id, reason),
+		Payload: raw,
+	})
 }
 
 // beadHasActiveContinuationGroup reports whether wb still advertises the active
@@ -835,7 +988,10 @@ func releasePoolAssignmentIfCurrent(store beads.Store, wb beads.Bead) (released,
 // does not undo the release: stale affinity keys are overwritten on the next
 // assignment. Metadata a failed clear must not leave behind (a continuation
 // group, a dead gc.detached) never reaches this write: such releases take
-// releasePoolAssignmentWithRecheck.
+// releasePoolAssignmentWithRecheck. So does the ADR-0089 D1 salvage stamp:
+// this write has no fence, and a gc.salvage_required landing here could mark
+// a bead a re-claim already owns — stamp-pending releases take the fenced
+// write first (see releaseOrphanedPoolAssignment).
 func clearReleasedPoolAssignmentMetadata(store beads.Store, id string) {
 	metadata := clearedSessionAffinityMetadata()
 	if err := store.Update(id, beads.UpdateOpts{Metadata: metadata}); err != nil {
@@ -846,19 +1002,25 @@ func clearReleasedPoolAssignmentMetadata(store beads.Store, id string) {
 // releasePoolAssignmentWithRecheck is the release for snapshots
 // ReleaseIfCurrent cannot take: open-status strands (#2793), assignee-less
 // in_progress recovery, continuation-group beads (beadHasActiveContinuationGroup),
-// releases that clear a dead gc.detached, and stores without the verb. It
-// writes status, assignee and the metadata as ONE write fenced on the
-// snapshot's (status, assignee) (releaseAssignmentFenced): bd's guarded update
-// on BdStore, otherwise an UpdateIfMatch on a live re-read's revision. A claim
-// that lands after the snapshot fails the fence and is kept; the next sweep
-// decides again.
+// releases that clear a dead gc.detached, beads whose release must carry
+// gc.salvage_required (stampSalvage: the legacy tier's follow-up metadata
+// write has no fence, so the stamp rides this fenced write instead), and
+// stores without the verb. It writes status, assignee and the metadata as ONE
+// write fenced on the snapshot's (status, assignee) (releaseAssignmentFenced):
+// bd's guarded update on BdStore, otherwise an UpdateIfMatch on a live
+// re-read's revision. A claim that lands after the snapshot fails the fence
+// and is kept; the next sweep decides again — and the stamp, riding the same
+// write, is never left behind on a bead a new claimant already owns.
 //
 // A store that can fence neither way (a bd without --if-status/--if-assignee,
 // a legacy SQLite layout, the exec store) is refused and logged, never released
 // by an unconditional write: a clobbered claim reads back empty and leaves no
 // trace. Such a bead stays assigned until the store can fence or, for a release
-// that need not be one write, its snapshot fits ReleaseIfCurrent.
-func releasePoolAssignmentWithRecheck(store beads.Store, wb beads.Bead, clearDetached bool) bool {
+// that need not be one write, its snapshot fits ReleaseIfCurrent. The returned
+// outcome lets releaseOrphanedPoolAssignment tell that refusal (which may fall
+// back to the legacy tier, minus any stamp) from Changed/Lost (a re-claim
+// landed; the bead must not be released on any path this tick).
+func releasePoolAssignmentWithRecheck(store beads.Store, wb beads.Bead, clearDetached, stampSalvage bool) (bool, fencedReleaseOutcome) {
 	opts := beads.UpdateOpts{
 		Assignee: stringPtr(""),
 		Status:   stringPtr("open"),
@@ -867,12 +1029,15 @@ func releasePoolAssignmentWithRecheck(store beads.Store, wb beads.Bead, clearDet
 	if clearDetached {
 		opts.Metadata[detachedProbeMetadataKey] = ""
 	}
+	if stampSalvage {
+		opts.Metadata[beadmeta.SalvageRequiredMetadataKey] = "1"
+	}
 	outcome, err := releaseAssignmentFenced(store, wb, opts)
 	switch {
 	case err != nil:
 		log.Printf("releaseOrphanedPoolAssignments: releasing orphaned pool assignment %s: %v", wb.ID, err)
 	case outcome == fencedReleaseApplied:
-		return true
+		return true, outcome
 	case outcome == fencedReleaseChanged:
 		log.Printf("releaseOrphanedPoolAssignments: skipping release for %s: assignment changed between staleness check and release write", wb.ID)
 	case outcome == fencedReleaseLost:
@@ -880,7 +1045,7 @@ func releasePoolAssignmentWithRecheck(store beads.Store, wb beads.Bead, clearDet
 	default:
 		log.Printf("releaseOrphanedPoolAssignments: refusing to release %s: the store cannot release it conditionally", wb.ID)
 	}
-	return false
+	return false, outcome
 }
 
 func liveOpenSessionAssignmentExists(store beads.Store, assignee string) bool {

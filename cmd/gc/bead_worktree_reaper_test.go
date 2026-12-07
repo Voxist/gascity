@@ -96,8 +96,11 @@ func TestIsStrictlyUnderDirDeepSubpath(t *testing.T) {
 }
 
 // TestReapClosedBeadWorktrees_UsesConfiguredWorktreesRoot verifies the reaper
-// discovers closed-bead worktrees under the configured worktrees root and
-// ignores the default <city>/.gc/worktrees tree while the override is set.
+// discovers closed-bead worktrees under the configured worktrees root and,
+// while the override is set, does NOT reap worktrees left in the superseded
+// default <city>/.gc/worktrees tree — ADR-0089 D2: a worktree outside every
+// configured root is protected-with-reason, never silently dropped and never
+// acted on.
 func TestReapClosedBeadWorktrees_UsesConfiguredWorktreesRoot(t *testing.T) {
 	cityPath, rigRoot := initReapRig(t)
 	configuredRoot := filepath.Join(t.TempDir(), "configured-worktrees")
@@ -128,10 +131,20 @@ func TestReapClosedBeadWorktrees_UsesConfiguredWorktreesRoot(t *testing.T) {
 	if len(report.Reaped) != 1 || report.Reaped[0].BeadID != "ga-conf01" {
 		t.Fatalf("Reaped (would-reap) = %+v, want exactly ga-conf01\nstderr:\n%s", report.Reaped, stderr.String())
 	}
-	for _, d := range report.Protected {
-		if d.BeadID == "ga-dflt01" {
-			t.Fatalf("default-root worktree %s was a candidate while GC_WORKTREES_DIR is set: %+v", defaultWT, d)
+	// The superseded default root is not deletion scope while the override is
+	// set — but pre-ADR-0089 it was also invisible. D2/AC4: it must appear as
+	// protected with a reason, so silence is never the signal for "cannot see".
+	var protectedDefault *reapDecision
+	for i := range report.Protected {
+		if report.Protected[i].BeadID == "ga-dflt01" {
+			protectedDefault = &report.Protected[i]
 		}
+	}
+	if protectedDefault == nil {
+		t.Fatalf("superseded default-root worktree %s is neither reaped nor protected — the pre-D2 silent drop (ADR-0089 AC4)\nReport: %+v\nstderr:\n%s", defaultWT, report, stderr.String())
+	}
+	if protectedDefault.Reason == "" {
+		t.Fatalf("protected decision for the superseded default-root worktree carries no reason: %+v", protectedDefault)
 	}
 	for _, wt := range []string{configuredWT, defaultWT} {
 		if _, err := os.Stat(wt); err != nil {

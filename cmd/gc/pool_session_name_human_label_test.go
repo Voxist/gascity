@@ -67,7 +67,7 @@ func TestReleaseOrphanedPoolAssignments_KeepsHumanLabeledClaims(t *testing.T) {
 		nil,
 		work,
 		stores,
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
 	)
 
 	if len(released) != 1 || released[0].ID != control.ID {

@@ -1476,6 +1476,30 @@
         ],
         "type": "object"
       },
+      "BeadWorktreeSalvageRequiredPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "bead_id": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bead_id",
+          "path",
+          "branch",
+          "reason"
+        ],
+        "type": "object"
+      },
       "BeadsDiagnostic": {
         "additionalProperties": false,
         "properties": {
@@ -3579,6 +3603,9 @@
           },
           {
             "$ref": "#/components/schemas/BeadWorktreeReapedPayload"
+          },
+          {
+            "$ref": "#/components/schemas/BeadWorktreeSalvageRequiredPayload"
           },
           {
             "$ref": "#/components/schemas/BlockedRecomputedPayload"
@@ -15347,6 +15374,7 @@
             "bead.updated": "#/components/schemas/TypedEventStreamEnvelopeBeadUpdated",
             "bead.worktree.reap_skipped": "#/components/schemas/TypedEventStreamEnvelopeBeadWorktreeReapSkipped",
             "bead.worktree.reaped": "#/components/schemas/TypedEventStreamEnvelopeBeadWorktreeReaped",
+            "bead.worktree.salvage_required": "#/components/schemas/TypedEventStreamEnvelopeBeadWorktreeSalvageRequired",
             "beads.blocked.recomputed": "#/components/schemas/TypedEventStreamEnvelopeBeadsBlockedRecomputed",
             "beads.conditional_writes.degraded": "#/components/schemas/TypedEventStreamEnvelopeBeadsConditionalWritesDegraded",
             "breaker.state_changed": "#/components/schemas/TypedEventStreamEnvelopeBreakerStateChanged",
@@ -15516,6 +15544,9 @@
           },
           {
             "$ref": "#/components/schemas/TypedEventStreamEnvelopeBeadWorktreeReaped"
+          },
+          {
+            "$ref": "#/components/schemas/TypedEventStreamEnvelopeBeadWorktreeSalvageRequired"
           },
           {
             "$ref": "#/components/schemas/TypedEventStreamEnvelopeBeadsBlockedRecomputed"
@@ -16693,6 +16724,63 @@
         "title": "TypedEventStreamEnvelope bead.worktree.reaped",
         "type": "object"
       },
+      "TypedEventStreamEnvelopeBeadWorktreeSalvageRequired": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/BeadWorktreeSalvageRequiredPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "bead.worktree.salvage_required",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload"
+        ],
+        "title": "TypedEventStreamEnvelope bead.worktree.salvage_required",
+        "type": "object"
+      },
       "TypedEventStreamEnvelopeBeadsBlockedRecomputed": {
         "additionalProperties": false,
         "properties": {
@@ -17681,6 +17769,7 @@
                 "bead.updated",
                 "bead.worktree.reaped",
                 "bead.worktree.reap_skipped",
+                "bead.worktree.salvage_required",
                 "bead.claim_rejected",
                 "bead.claim_released",
                 "bead.claim_failed",
@@ -23975,6 +24064,7 @@
             "bead.updated": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadUpdated",
             "bead.worktree.reap_skipped": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadWorktreeReapSkipped",
             "bead.worktree.reaped": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadWorktreeReaped",
+            "bead.worktree.salvage_required": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadWorktreeSalvageRequired",
             "beads.blocked.recomputed": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadsBlockedRecomputed",
             "beads.conditional_writes.degraded": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadsConditionalWritesDegraded",
             "breaker.state_changed": "#/components/schemas/TypedTaggedEventStreamEnvelopeBreakerStateChanged",
@@ -24144,6 +24234,9 @@
           },
           {
             "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadWorktreeReaped"
+          },
+          {
+            "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadWorktreeSalvageRequired"
           },
           {
             "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeBeadsBlockedRecomputed"
@@ -25377,6 +25470,67 @@
         "title": "TypedTaggedEventStreamEnvelope bead.worktree.reaped",
         "type": "object"
       },
+      "TypedTaggedEventStreamEnvelopeBeadWorktreeSalvageRequired": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/BeadWorktreeSalvageRequiredPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "bead.worktree.salvage_required",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload",
+          "city"
+        ],
+        "title": "TypedTaggedEventStreamEnvelope bead.worktree.salvage_required",
+        "type": "object"
+      },
       "TypedTaggedEventStreamEnvelopeBeadsBlockedRecomputed": {
         "additionalProperties": false,
         "properties": {
@@ -26432,6 +26586,7 @@
                 "bead.updated",
                 "bead.worktree.reaped",
                 "bead.worktree.reap_skipped",
+                "bead.worktree.salvage_required",
                 "bead.claim_rejected",
                 "bead.claim_released",
                 "bead.claim_failed",
