@@ -203,9 +203,10 @@ LAST_DONE=""
 TB_CURSOR="$(tb_read_cursor "cascade-nudge-on-blocker-close")"
 tb_batch_after 50 <<< "$BLOCKERS"
 BATCH_BLOCKERS="$TB_BATCH_ITEMS"
+BROKE=0
 while IFS= read -r blocker; do
     [ -n "$blocker" ] || continue
-    tb_expired && break
+    if tb_expired; then BROKE=1; break; fi
 
     set_rig_args "$blocker"
     [ -z "$RIG_SUSPENDED" ] || continue
@@ -281,8 +282,21 @@ EOF
 
 # Persist the carry-over point. On a budget break the cursor is the LAST
 # blocker actually processed, so the next tick resumes where work stopped.
-# "-" clears it when the sweep wrapped or nothing was processed.
-tb_write_cursor "cascade-nudge-on-blocker-close" "${LAST_DONE:-$TB_NEXT_CURSOR}"
+# When the break landed before the first processed blocker, the batch was
+# never walked: keep the PRIOR resume point (or clear when there was none)
+# so the same batch is re-taken — writing TB_NEXT_CURSOR here would retire
+# the whole un-walked batch for one rotation (the vp-3vk1o same-class bug).
+# On a completed loop the walk wrapped, so the batch's own resume point is
+# the correct carry-over (empty clears).
+if [ -n "$LAST_DONE" ]; then
+    tb_write_cursor "cascade-nudge-on-blocker-close" "$LAST_DONE"
+elif [ "$BROKE" -eq 1 ]; then
+    # Keep the prior resume point, or clear (start at top) when there was
+    # none — either way the same batch is re-taken.
+    tb_write_cursor "cascade-nudge-on-blocker-close" "${TB_CURSOR:--}"
+else
+    tb_write_cursor "cascade-nudge-on-blocker-close" "${TB_NEXT_CURSOR:--}"
+fi
 tb_log "$PROCESSED" "$(( $(printf '%s\n' "$BLOCKERS" | grep -c '' ) - PROCESSED ))"
 
 # Prune entries older than RETENTION so the state file stays bounded.

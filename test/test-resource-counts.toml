@@ -1798,7 +1798,7 @@ tagged = true
 [[count]]
 path = "examples/gastown/maintenance_scripts_test.go"
 resource = "subprocess"
-calls = 94
+calls = 98
 
 [[count]]
 path = "examples/gastown/tmux_theme_script_test.go"

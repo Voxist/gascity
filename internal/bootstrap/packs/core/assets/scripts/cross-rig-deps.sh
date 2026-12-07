@@ -185,9 +185,10 @@ LAST_DONE=""
 TB_CURSOR="$(tb_read_cursor "cross-rig-deps")"
 tb_batch_after 50 <<< "$PREFIXES"
 BATCH_PREFIXES="$TB_BATCH_ITEMS"
+BROKE=0
 while IFS= read -r prefix; do
     [ -z "$prefix" ] && continue
-    tb_expired && break
+    if tb_expired; then BROKE=1; break; fi
     GROUP=()
     for closed_id in "${CANDIDATE_IDS[@]}"; do
         if [ "${closed_id%%-*}" = "$prefix" ]; then
@@ -213,15 +214,28 @@ while IFS= read -r prefix; do
         PROCESSED=$((PROCESSED + 1))
         LAST_DONE="$prefix"
     else
+        # The prefix stays not-done: stop the tick with BROKE so the cursor
+        # write below never advances past this un-walked prefix.
+        BROKE=1
         break
     fi
 done <<< "$BATCH_PREFIXES"
 
 # Persist the carry-over point: the last prefix actually completed (not the
-# batch's nominal end), or the batch slice's own resume point when this tick
-# processed nothing. Empty when the walk wrapped — tb_write_cursor treats "-"
-# as a clear.
-tb_write_cursor "cross-rig-deps" "${LAST_DONE:-$TB_NEXT_CURSOR}"
+# batch's nominal end). When nothing completed, the batch was never walked
+# (budget break, or its first prefix is not-done): keep the PRIOR resume
+# point — or clear when there was none — so the same batch is re-taken;
+# writing TB_NEXT_CURSOR here would retire the whole un-walked batch,
+# including the prefix marked not-done above, for one rotation (the
+# vp-3vk1o same-class bug). On a completed loop the walk wrapped, so the
+# batch's own resume point is the correct carry-over (empty clears).
+if [ -n "$LAST_DONE" ]; then
+    tb_write_cursor "cross-rig-deps" "$LAST_DONE"
+elif [ "$BROKE" -eq 1 ]; then
+    tb_write_cursor "cross-rig-deps" "${TB_CURSOR:--}"
+else
+    tb_write_cursor "cross-rig-deps" "${TB_NEXT_CURSOR:--}"
+fi
 DEFERRED=$(( $(printf '%s\n' "$PREFIXES" | grep -c . 2>/dev/null || true) - PROCESSED ))
 tb_log "$PROCESSED" "$DEFERRED"
 

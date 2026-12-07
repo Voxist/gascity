@@ -228,6 +228,7 @@ RESUMED=1
 [ -n "$SCOPE_CURSOR" ] && RESUMED=0
 SCOPES_TOTAL=0
 SCOPES_DONE=0
+SCOPE_LOOP_BROKE=0
 while IFS= read -r rig; do
     [ -z "$rig" ] && continue
     SCOPES_TOTAL=$((SCOPES_TOTAL + 1))
@@ -242,16 +243,28 @@ while IFS= read -r rig; do
         fi
         continue
     fi
-    tb_expired && break
+    if tb_expired; then
+        SCOPE_LOOP_BROKE=1
+        break
+    fi
     if ! append_rig_scope "$rig"; then
         echo "orphan-sweep: skipping rig $rig after session-list failure" >&2
     fi
     LAST_SCOPE_DONE="$rig"
     SCOPES_DONE=$((SCOPES_DONE + 1))
 done <<<"$RIG_NAMES"
-# Persist the resume point: the last scope this tick staged, or clear it when
-# the walk wrapped (every scope reached) or none ran.
-tb_write_cursor "orphan-sweep" "${LAST_SCOPE_DONE:--}"
+# Persist the resume point — ONLY on a throttled break, where the next tick
+# must resume strictly after the last scope this tick staged. On a normal
+# loop exit the walk wrapped (every scope reached, or none ran), so the
+# cursor CLEARS (`-`): the resume scan above skips everything up to and
+# INCLUDING the cursor scope, so leaving the last rig on the cursor after a
+# completed walk would make the following tick's resume scan skip the entire
+# rig fan-out and stage zero scopes — the every-other-tick bug (vp-3vk1o).
+if [ "$SCOPE_LOOP_BROKE" -eq 1 ] && [ -n "$LAST_SCOPE_DONE" ]; then
+    tb_write_cursor "orphan-sweep" "$LAST_SCOPE_DONE"
+else
+    tb_write_cursor "orphan-sweep" "-"
+fi
 SCOPES_DEFERRED=$(( SCOPES_TOTAL > SCOPES_DONE ? SCOPES_TOTAL - SCOPES_DONE : 0 ))
 
 # Step 1c: a federated read that did not complete is declared: this pass

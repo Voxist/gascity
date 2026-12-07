@@ -323,14 +323,17 @@ if ! read_formula_gates; then
     echo "renudge-stale-human-gates: $FORMULA_GATES_ERROR; formula gates were not swept (will retry next sweep)" >&2
     order_outcome_scope_skipped "formula gates (gc ready)" "$FORMULA_GATES_ERROR"
 fi
-tb_expired || {
+# Per-item guard (vp-3vk1o same-class): the budget is judged before every
+# gate, not once at loop entry — a slow sweep stops mid-list instead of
+# starting every remaining gate past its budget. Each renudge_gate call is
+# tb_timeout-wrapped, so a started gate finishes; only unstarted ones defer.
 while IFS="$(printf '\t')" read -r gate_id created_at; do
     [ -n "$gate_id" ] || continue
+    tb_expired && break
     renudge_gate "$gate_id" "$created_at"
 done <<FORMULA
 $FORMULA_GATES
 FORMULA
-}
 
 tb_log "$((RENUDGED + FAILED))" "$SCOPES_DEFERRED"
 
