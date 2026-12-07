@@ -2312,11 +2312,13 @@ gc help [command]
 Finds routed work using the agent's work_query config.
 
 Without --inject: prints normalized ready-only output, exits 0 if work exists,
-1 if the queue is empty, and 2 if the work query itself failed (for example bd
+1 if the queue is empty, 2 if the work query itself failed (for example bd
 missing from PATH, a store bd could not read, or a store environment that could
-not be built); the failure is named on stderr. A suspended city, rig or agent,
-and an error before the work query is built (no agent named, a city or config
-that cannot be loaded, an unknown agent), also exit 1.
+not be built), and 3 if the session-origin gate refused the routed pool tier:
+routed work was not considered, so the empty answer is not a drain verdict. A
+failure is named on stderr. A suspended city, rig or agent, and an error before
+the work query is built (no agent named, a city or config that cannot be
+loaded, an unknown agent), also exit 1.
 With --inject: silent legacy Stop-hook compatibility; skips the work query and always exits 0.
 With --claim: runs the standard startup claim protocol for one work item. A
 failed work query is an error (nothing on stdout), never a drain result. A

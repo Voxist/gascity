@@ -205,6 +205,13 @@ ones. Plain `gc hook` then exits 2 rather than the no-work exit 1, and
 `gc hook --claim` reports an error rather than a `no_work` drain, so a
 worker whose tools are broken does not drain itself as idle.
 
+An empty answer and an unasked question are different too. When the
+session-origin gate keeps a session out of the pool tier, the pool tier is
+never probed, so plain `gc hook` exits 3 rather than 1: it still prints `[]`
+and names the refusal on stderr, and the exit code lets a caller that
+discards stderr tell "routed work was not considered" from "the queue is
+empty". `gc hook --claim` keeps its exit-1 drain contract.
+
 The same holds across stores. When the hook runs the query against several
 stores (an agent's own store plus rig or city stores) and one of them cannot
 be read, the hook still serves work that another store returned and names
