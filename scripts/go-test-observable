@@ -155,7 +155,9 @@ print_failure_details() {
 
   # Portable across bash 3.2 (macOS default) and bash 4+. mapfile/readarray
   # are bash 4+ only — using them on macOS runners exits 127 (command not
-  # found) and fails the entire Mac/make test job.
+  # found) and fails the entire Mac/make test job. The same constraint keeps
+  # the "${#arr[@]}" guard in front of every "${arr[@]}" expansion: on bash
+  # 3.2 with set -u, expanding an empty array is an unbound-variable error.
   failed_tests=()
   while IFS= read -r failed_test_name; do
     failed_tests+=("$failed_test_name")
@@ -165,13 +167,39 @@ print_failure_details() {
       echo "observable go test: failed test: $test_name" >&2
       jq -r --arg test "$test_name" 'select(.Test == $test and .Output != null) | .Output' "$log" >&2
     done
-  else
-    echo "observable go test: no test-level failure event was emitted; showing package output tail" >&2
   fi
 
-  failure_lines="${OBSERVABLE_FAILURE_LINES:-240}"
-  echo "observable go test: last ${failure_lines} output lines" >&2
-  jq -r 'select(.Action == "output" and .Output != null) | .Output' "$log" | tail -n "$failure_lines" >&2
+  # A package can fail without any failing test: the -timeout watchdog kills
+  # the whole test binary (package fail event, Test unset), a build failure,
+  # or a test binary dying hard. Under -p=4 a tail of the last output shows
+  # whichever packages finished last -- usually passing ones -- so the failed
+  # package and its output must be surfaced directly or the failure looks
+  # verdict-less. vp-9vl7z (2026-12-07): examples/bd/dolt failed at exactly
+  # -timeout 15m on the Mac lane while the tail showed only the scripts
+  # package passing, sending the failure to a false "no verdict" investigation.
+  failed_pkgs=()
+  while IFS= read -r failed_pkg_name; do
+    failed_pkgs+=("$failed_pkg_name")
+  done < <(jq -r 'select(.Action == "fail" and .Test == null and .Package != null) | .Package' "$log" | sort -u)
+  if [ "${#failed_pkgs[@]}" -gt 0 ]; then
+    for pkg_name in "${failed_pkgs[@]}"; do
+      echo "observable go test: failed package (no failing test -- a -timeout watchdog kill, a build failure, or a dead test binary): $pkg_name" >&2
+      jq -r --arg pkg "$pkg_name" 'select(.Package == $pkg and .Action == "output" and .Output != null) | .Output' "$log" \
+        | grep -B2 -A80 -E 'panic: test timed out|fatal error:|^\[signal|^\[build failed\]|^FAIL|^--- FAIL|^#' >&2 || true
+      jq -r --arg pkg "$pkg_name" 'select(.Package == $pkg and .Action == "output" and .Output != null) | .Output' "$log" \
+        | tail -n "${OBSERVABLE_FAILURE_LINES:-240}" >&2
+    done
+  fi
+
+  if [ "${#failed_tests[@]}" -eq 0 ] && [ "${#failed_pkgs[@]}" -eq 0 ]; then
+    # Non-zero status with no fail event of any kind in the JSONL: the verdict
+    # is lost, not a test regression. Report it as infra-shaped so a red lane
+    # is not read as a product failure.
+    echo "observable go test: no failure event at all: go test exited ${status} without emitting any test or package failure -- treat as a lost verdict/infra failure, not a test regression" >&2
+    failure_lines="${OBSERVABLE_FAILURE_LINES:-240}"
+    echo "observable go test: last ${failure_lines} output lines" >&2
+    jq -r 'select(.Action == "output" and .Output != null) | .Output' "$log" | tail -n "$failure_lines" >&2
+  fi
 }
 
 write_timing_artifact() {
