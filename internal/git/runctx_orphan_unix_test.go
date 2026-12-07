@@ -15,6 +15,35 @@ import (
 	"time"
 )
 
+// Orphan-pipe test timing budgets, load-tolerant for CI CPU saturation: a Mac
+// Regression runner starved the fifo pid report past 30s (vp-t9puj, 2026-12-07,
+// run 47792519496 attempt 2). The fixed path reports the pid in ~ms and bounds
+// cancel→return at gitWaitDelay (~2s), so these keep 20-60x headroom for
+// scheduling starvation while a broken runCtx — one that waits out the full
+// orphan lifetime instead of applying WaitDelay — still fails inside the
+// package's 15m test timeout.
+const (
+	// orphanLifetimeSecs is how long each fake-git orphan sleeps, in seconds:
+	// the pipe-holding window a broken runCtx would wait out in full, and the
+	// ceiling every budget below must stay under so the regression still
+	// fails loudly.
+	orphanLifetimeSecs = 120
+
+	// pidReportBudget bounds the fifo pid report. It is pure infrastructure
+	// wait — exec, fifo handshake, goroutine scheduling — carrying no
+	// regression signal of its own.
+	pidReportBudget = orphanLifetimeSecs * time.Second
+
+	// waitDelayReturnBudget bounds cancel→return on the WaitDelay path:
+	// ~2s when runCtx honors WaitDelay, ≥ orphanLifetime when it does not.
+	waitDelayReturnBudget = 60 * time.Second
+
+	// deadlineCancelSelectBudget is the deadline test's select ceiling, above
+	// waitDelayReturnBudget and below the orphan lifetime so a runCtx that
+	// ignores WaitDelay fails here fast instead of waiting out the orphan.
+	deadlineCancelSelectBudget = 90 * time.Second
+)
+
 // installScriptGit puts a fake git first on PATH whose script is body.
 func installScriptGit(t *testing.T, body string) {
 	t.Helper()
@@ -72,18 +101,19 @@ func waitOrphanPid(t *testing.T, pidCh <-chan int) int {
 			}
 		})
 		return pid
-	case <-time.After(30 * time.Second):
-		t.Fatal("fake git did not report its orphan pid within 30s")
+	case <-time.After(pidReportBudget):
+		t.Fatalf("fake git did not report its orphan pid within %s", pidReportBudget)
 		return 0
 	}
 }
 
 // A ctx that carries a deadline must not leave runCtx waiting on a descendant
 // that inherited the output pipe: the deadline kills git, then WaitDelay bounds
-// the wait. The orphan lives 30s; the call must return in well under that.
+// the wait. The orphan lives orphanLifetimeSecs; the call must return well
+// under it.
 func TestRunCtx_DeadlineBoundsWaitForPipeHoldingOrphanElapsed(t *testing.T) {
 	pidCh := startOrphanFake(t,
-		"sleep 30 &\n"+
+		"sleep "+strconv.Itoa(orphanLifetimeSecs)+" &\n"+
 			"echo $! > \"$GC_TEST_READY_FIFO\"\n"+
 			"exec sleep 60\n")
 
@@ -104,11 +134,11 @@ func TestRunCtx_DeadlineBoundsWaitForPipeHoldingOrphanElapsed(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("runCtx err = %v, want errors.Is(context.Canceled)", err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(deadlineCancelSelectBudget):
 		t.Fatalf("runCtx still waiting %s after cancel: a deadline-carrying ctx must bound the wait for a pipe holder", time.Since(start))
 	}
-	if elapsed := time.Since(start); elapsed >= 10*time.Second {
-		t.Fatalf("runCtx returned %s after cancel, want under 10s (WaitDelay bound, orphan lives 30s)", elapsed)
+	if elapsed := time.Since(start); elapsed >= waitDelayReturnBudget {
+		t.Fatalf("runCtx returned %s after cancel, want under %s (WaitDelay bound, orphan lives %ds)", elapsed, waitDelayReturnBudget, orphanLifetimeSecs)
 	}
 }
 
@@ -138,9 +168,10 @@ func TestRunCtx_WithoutDeadlineStillWaitsForPipeHolder(t *testing.T) {
 // A git that exits while a descendant still holds its output pipe is an
 // incomplete probe even under a live ctx: WaitDelay expires, and
 // DefaultBranchCtx must return that error rather than walk on to a guessed
-// "main". The orphan lives 30s; the call must return in well under that.
+// "main". The orphan lives orphanLifetimeSecs; the call must return well
+// under it.
 func TestDefaultBranchCtx_PipeHeldAfterExitReturnsErrorNotMain(t *testing.T) {
-	holdPipe := "sleep 30 &\n" +
+	holdPipe := "sleep " + strconv.Itoa(orphanLifetimeSecs) + " &\n" +
 		"echo $! > \"$GC_TEST_READY_FIFO\"\n"
 	cases := []struct {
 		name string
@@ -174,8 +205,8 @@ func TestDefaultBranchCtx_PipeHeldAfterExitReturnsErrorNotMain(t *testing.T) {
 			if branch != "" {
 				t.Fatalf("branch = %q, want empty: an incomplete probe must not fall back to a guessed main", branch)
 			}
-			if elapsed >= 10*time.Second {
-				t.Fatalf("DefaultBranchCtx returned after %s, want under 10s (WaitDelay bound, orphan lives 30s)", elapsed)
+			if elapsed >= waitDelayReturnBudget {
+				t.Fatalf("DefaultBranchCtx returned after %s, want under %s (WaitDelay bound, orphan lives %ds)", elapsed, waitDelayReturnBudget, orphanLifetimeSecs)
 			}
 			if err := syscall.Kill(pid, 0); err != nil {
 				t.Fatalf("orphan %d gone when DefaultBranchCtx returned (%v): the pipe was not still held", pid, err)
