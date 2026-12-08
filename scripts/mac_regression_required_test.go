@@ -872,13 +872,16 @@ func TestMacQualityRunsOnTheLargerRunnerOffUpstream(t *testing.T) {
 // Off upstream Mac / make test gets headroom over its 50 minutes
 // (ga-05vt3.49): in dispatch 43508125363 every package passed and
 // make test-mac finished at 49m55s, then post-job cleanup crossed the cap and
-// the job reported canceled. Upstream keeps 35.
+// the job reported canceled. Upstream keeps 35. vp-9iihu moved the two heavy
+// real-subprocess packages into a second serial phase under their own
+// -timeout, so a loaded runner's worst case trends past the old 60 and a cap
+// cancellation would read as another verdict-less red; the fork gets 75.
 func TestMacUnitCapHasHeadroomOffUpstream(t *testing.T) {
 	budget := macJobTimeoutMinutes(t, "mac-unit")
 	if got := parseMinutes(t, resolveMacRepoValue(t, budget, "gastownhall/gascity")); got != 35*time.Minute {
 		t.Errorf("mac-unit upstream timeout = %s, want 35m", got)
 	}
-	if got := parseMinutes(t, resolveMacRepoValue(t, budget, "Voxist/gascity")); got != 60*time.Minute {
-		t.Errorf("mac-unit fork timeout = %s, want 60m", got)
+	if got := parseMinutes(t, resolveMacRepoValue(t, budget, "Voxist/gascity")); got != 75*time.Minute {
+		t.Errorf("mac-unit fork timeout = %s, want 75m", got)
 	}
 }

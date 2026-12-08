@@ -24,6 +24,14 @@ func TestMakeDryRunPackageListsAreNonEmpty(t *testing.T) {
 	// (ga-05vt3.67): its property sims outrun the Mac sweep's timeout and it
 	// is standard library only, so darwin adds no coverage.
 	const workladder = "github.com/gastownhall/gascity/internal/workladder"
+	// The heavy real-dolt/bd-subprocess pair (vp-9iihu): excluded from the
+	// Mac unit sweep (its -timeout 15m per-package ceiling is what the pair
+	// breaches under -p=4 on the 3-vCPU runners) but kept in the Linux cover
+	// sweep, like workladder. test-mac's second recipe line runs them under
+	// their own -timeout 25m via the static MAC_HEAVY_PKGS list, which the
+	// ./-form assertions below pin.
+	const dolt = "github.com/gastownhall/gascity/examples/bd/dolt"
+	const api = "github.com/gastownhall/gascity/internal/api"
 
 	for _, target := range []string{"test-mac", "test-cover-noncmdgc"} {
 		t.Run(target, func(t *testing.T) {
@@ -32,6 +40,8 @@ func TestMakeDryRunPackageListsAreNonEmpty(t *testing.T) {
 				"if [ \"$1\" = \"list\" ]; then\n"+
 				"  echo "+pkg+"\n"+
 				"  echo "+workladder+"\n"+
+				"  echo "+dolt+"\n"+
+				"  echo "+api+"\n"+
 				"  exit 0\n"+
 				"fi\n"+
 				"exec \""+realGo+"\" \"$@\"\n")
@@ -48,8 +58,20 @@ func TestMakeDryRunPackageListsAreNonEmpty(t *testing.T) {
 			if !strings.Contains(string(out), pkg) {
 				t.Fatalf("make -n %s produced an empty package list:\n%s", target, out)
 			}
-			if wantWorkladder := target != "test-mac"; strings.Contains(string(out), workladder) != wantWorkladder {
-				t.Fatalf("make -n %s lists %s = %t, want %t:\n%s", target, workladder, !wantWorkladder, wantWorkladder, out)
+			// Excluded from test-mac, kept in test-cover-noncmdgc (Linux).
+			for _, excluded := range []string{workladder, dolt, api} {
+				if wantExcluded := target == "test-mac"; strings.Contains(string(out), excluded) == wantExcluded {
+					t.Fatalf("make -n %s lists %s = %t, want excluded = %t:\n%s", target, excluded, !wantExcluded, wantExcluded, out)
+				}
+			}
+			// The sweep alone would silently drop the pair's darwin coverage:
+			// test-mac's heavy line must always be in the recipe.
+			if target == "test-mac" {
+				for _, heavy := range []string{"./examples/bd/dolt", "./internal/api"} {
+					if !strings.Contains(string(out), heavy) {
+						t.Fatalf("make -n test-mac lost the heavy-pair line (no %s):\n%s", heavy, out)
+					}
+				}
 			}
 		})
 	}
