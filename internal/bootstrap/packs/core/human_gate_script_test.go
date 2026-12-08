@@ -125,7 +125,14 @@ func callsWithPrefix(calls []string, prefix string) []string {
 
 func runHumanGateScript(t *testing.T, script, binDir, stateDir string, extraEnv ...string) string {
 	t.Helper()
-	env := append([]string{"GC_PACK_STATE_DIR=" + stateDir}, extraEnv...)
+	// The tick-budget cursor (vc-q7hn) must never land in the package dir or
+	// a live city's cache: each call gets its own cursor dir, matching
+	// runCascadeNudge, so renudge-stale-human-gates.sh's scope/formula-gate
+	// cursors (vp-sgqez) never leak into another test or the real tree.
+	env := append([]string{
+		"GC_PACK_STATE_DIR=" + stateDir,
+		"VOXIST_ORDER_CURSOR_DIR=" + t.TempDir(),
+	}, extraEnv...)
 	out, err := runPackScript(t, script, binDir, humanGateEnvKeys, env)
 	if err != nil {
 		t.Fatalf("%s failed: %v\n%s", script, err, out)

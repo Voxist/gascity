@@ -72,6 +72,12 @@ __SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$__SCRIPT_DIR/_bd_trace.sh" "renudge-stale-human-gates"
 # shellcheck disable=SC1091
 . "$__SCRIPT_DIR/order_outcome.sh"
+# shellcheck disable=SC1091
+. "$__SCRIPT_DIR/_tick_budget.sh"
+# Tick budget: 60s default = 0.5 x the order's explicit 120s timeout
+# (vc-djwg ratio). VOXIST_TICK_BUDGET_S_RENUDGE_STALE_HUMAN_GATES overrides;
+# see _tick_budget.sh for the contract.
+tb_init "renudge-stale-human-gates" 60
 
 # jq is a hard dependency: it decodes the gate list and the re-fetched gate
 # record. Without it every re-nudge would be silently skipped. Fail loud.
@@ -142,7 +148,7 @@ trap 'rm -f "$SCOPES_FILE"' EXIT
 READY_ERR_FILE="$(mktemp "$PACK_STATE_DIR/.renudge-ready-err.XXXXXX")"
 trap 'rm -f "$SCOPES_FILE" "$READY_ERR_FILE"' EXIT
 printf '\n' > "$SCOPES_FILE" # HQ scope: an empty line
-RIGS_JSON="$(gc rig list --json 2>/dev/null || true)"
+RIGS_JSON="$(tb_timeout "$(tb_call_timeout 30)" gc rig list --json 2>/dev/null || true)"
 if [ -n "$RIGS_JSON" ]; then
     printf '%s' "$RIGS_JSON" \
         | jq -r '(.rigs // [])[] | select(.hq != true and .suspended != true) | .name' 2>/dev/null \
@@ -198,7 +204,7 @@ renudge_gate() {
     # Re-fetch: the list projection omits assignee/metadata, and re-reading
     # closes the tiny window where the gate resolved since the list. Confirm
     # it is still an open human gate before sending.
-    GATE_JSON="$(gc bd show "$gate_id" "$@" --json 2>/dev/null \
+    GATE_JSON="$(tb_timeout "$(tb_call_timeout 30)" gc bd show "$gate_id" "$@" --json 2>/dev/null \
         | jq -c 'if type == "array" then .[0] else . end' 2>/dev/null)" || return 0
     [ -n "$GATE_JSON" ] && [ "$GATE_JSON" != "null" ] || return 0
     GATE_TYPE="$(printf '%s' "$GATE_JSON" | jq -r \
@@ -241,8 +247,52 @@ Resolve with: gc bd close $gate_id"
     fi
 }
 
-# 1. bd's own human gates (await_type == "human"), listed per scope.
+# 1. bd's own human gates (await_type == "human"), listed per scope. The
+# scope walk is the fixed staging cost this budget exists to bound
+# (vc-q7hn): each scope is a full gate-list round trip under the I/O storm,
+# so the sweep stops starting new scopes once the budget is spent and the
+# remainder defers to the next tick.
+#
+# Scope cursor (orphan-sweep same shape, vc-q7hn / vp-3vk1o): SCOPES_FILE is
+# rebuilt fresh in the same deterministic order every tick, so without a
+# cursor a throttled tick doesn't defer its remainder — it restarts at the
+# top next tick, permanently starving every scope past the cutoff for as
+# long as the load persists. The cursor is read before the loop and matched
+# against THIS tick's scope list; an unmatched cursor (the rig was
+# suspended or removed since) restarts at the top rather than skipping the
+# whole walk. HQ (the empty-line scope) has no name to key the cursor on,
+# so it is tracked under the sentinel "-hq-" (never a legal rig name).
+scope_key() { [ -n "$1" ] && printf '%s' "$1" || printf '%s' "-hq-"; }
+SCOPE_CURSOR="$(tb_read_cursor "renudge-stale-human-gates")"
+RESUMED=1
+if [ -n "$SCOPE_CURSOR" ] && [ "$SCOPE_CURSOR" != "-" ] \
+    && grep -Fxq -- "$SCOPE_CURSOR" <<<"$(sed 's/^$/-hq-/' "$SCOPES_FILE")"; then
+    RESUMED=0
+fi
+TOTAL_SCOPES="$(grep -c '' "$SCOPES_FILE" 2>/dev/null || true)"
+SCOPES_DONE=0
+SCOPES_DEFERRED=0
+HAVE_LAST_SCOPE=0
+LAST_SCOPE_KEY=""
+SCOPE_LOOP_BROKE=0
 while IFS= read -r scope; do
+    key="$(scope_key "$scope")"
+    if [ "$RESUMED" -eq 0 ]; then
+        # Skip up to and including the cursor scope: the prior tick staged
+        # it. Resume strictly after it (a match is guaranteed — verified
+        # against this tick's scope list above).
+        if [ "$key" = "$SCOPE_CURSOR" ]; then
+            RESUMED=1
+        fi
+        continue
+    fi
+    if tb_expired; then
+        SCOPE_LOOP_BROKE=1
+        break
+    fi
+    HAVE_LAST_SCOPE=1
+    LAST_SCOPE_KEY="$key"
+    SCOPES_DONE=$((SCOPES_DONE + 1))
     RIG_ARG1=""
     RIG_ARG2=""
     if [ -n "$scope" ]; then
@@ -254,7 +304,7 @@ while IFS= read -r scope; do
     # unlimited so a busy rig past the default 50 is not silently truncated.
     # Best-effort: a read failure (API down, unreachable rig) must not crash
     # the controller's order loop — skip this scope and continue.
-    GATES_JSON="$(gc bd gate list ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} --limit 0 --json 2>/dev/null)" || continue
+    GATES_JSON="$(tb_timeout "$(tb_call_timeout 30)" gc bd gate list ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} --limit 0 --json 2>/dev/null)" || continue
     [ -n "$GATES_JSON" ] && [ "$GATES_JSON" != "null" ] || continue
 
     HUMAN_GATES="$(printf '%s' "$GATES_JSON" \
@@ -270,6 +320,19 @@ while IFS= read -r scope; do
 $HUMAN_GATES
 INNER
 done < "$SCOPES_FILE"
+# Persist the resume point — ONLY on a throttled break, where the next tick
+# must resume strictly after the last scope this tick staged. On a normal
+# loop exit the walk wrapped (every scope reached), so the cursor CLEARS
+# (`-`): the resume scan above skips everything up to and INCLUDING the
+# cursor scope, so leaving the last scope on the cursor after a completed
+# walk would make the following tick skip the entire scope fan-out — the
+# every-other-tick bug (vp-3vk1o).
+if [ "$SCOPE_LOOP_BROKE" -eq 1 ] && [ "$HAVE_LAST_SCOPE" -eq 1 ]; then
+    tb_write_cursor "renudge-stale-human-gates" "$LAST_SCOPE_KEY"
+else
+    tb_write_cursor "renudge-stale-human-gates" "-"
+fi
+SCOPES_DEFERRED=$(( TOTAL_SCOPES > SCOPES_DONE ? TOTAL_SCOPES - SCOPES_DONE : 0 ))
 
 # 2. Human gates a formula [steps.gate] synthesized (gc.gate_type == "human").
 # gc ready --status open lists them across the city store, the serving rigs
@@ -287,7 +350,7 @@ FORMULA_GATES_ERROR=""
 read_formula_gates() {
     local listing why
     local rc=0
-    listing="$(gc ready --status open --metadata-field "gc.gate_type=human" --json 2>"$READY_ERR_FILE")" || rc=$?
+    listing="$(tb_timeout "$(tb_call_timeout 60)" gc ready --status open --metadata-field "gc.gate_type=human" --json 2>"$READY_ERR_FILE")" || rc=$?
     if [ "$rc" -ne 0 ]; then
         why="$(cat "$READY_ERR_FILE")" || why=""
         FORMULA_GATES_ERROR="gc ready --status open failed (exit $rc): $(printf '%s' "$why" | tr '\t\n' '  ')"
@@ -307,12 +370,55 @@ if ! read_formula_gates; then
     echo "renudge-stale-human-gates: $FORMULA_GATES_ERROR; formula gates were not swept (will retry next sweep)" >&2
     order_outcome_scope_skipped "formula gates (gc ready)" "$FORMULA_GATES_ERROR"
 fi
-while IFS="$(printf '\t')" read -r gate_id created_at; do
-    [ -n "$gate_id" ] || continue
-    renudge_gate "$gate_id" "$created_at"
-done <<FORMULA
+# Per-item guard (vp-3vk1o same-class): the budget is judged before every
+# gate, not once at loop entry — a slow sweep stops mid-list instead of
+# starting every remaining gate past its budget. Each renudge_gate call is
+# tb_timeout-wrapped, so a started gate finishes; only unstarted ones defer.
+#
+# Formula-gate cursor (same shape as the scope cursor above): FORMULA_GATES
+# is rebuilt fresh from gc ready in the same deterministic order every tick,
+# so without a cursor a throttled tick restarts the gate list from the top
+# next tick instead of deferring its remainder — starving every gate past
+# the cutoff for as long as the load persists. Skip the cursor dance
+# entirely on a failed read (FORMULA_GATES_ERROR): there is no list to
+# resume into, and touching the cursor file would discard a valid resume
+# point left by an earlier, successful tick for no reason.
+if [ -z "$FORMULA_GATES_ERROR" ]; then
+    FORMULA_CURSOR="$(tb_read_cursor "renudge-stale-human-gates-formula")"
+    RESUMED_FORMULA=1
+    if [ -n "$FORMULA_CURSOR" ] && [ "$FORMULA_CURSOR" != "-" ] \
+        && grep -Fxq -- "$FORMULA_CURSOR" <<<"$(printf '%s\n' "$FORMULA_GATES" | awk -F'\t' '{print $1}')"; then
+        RESUMED_FORMULA=0
+    fi
+    HAVE_LAST_FORMULA=0
+    LAST_FORMULA_GATE=""
+    FORMULA_LOOP_BROKE=0
+    while IFS="$(printf '\t')" read -r gate_id created_at; do
+        [ -n "$gate_id" ] || continue
+        if [ "$RESUMED_FORMULA" -eq 0 ]; then
+            if [ "$gate_id" = "$FORMULA_CURSOR" ]; then
+                RESUMED_FORMULA=1
+            fi
+            continue
+        fi
+        if tb_expired; then
+            FORMULA_LOOP_BROKE=1
+            break
+        fi
+        HAVE_LAST_FORMULA=1
+        LAST_FORMULA_GATE="$gate_id"
+        renudge_gate "$gate_id" "$created_at"
+    done <<FORMULA
 $FORMULA_GATES
 FORMULA
+    if [ "$FORMULA_LOOP_BROKE" -eq 1 ] && [ "$HAVE_LAST_FORMULA" -eq 1 ]; then
+        tb_write_cursor "renudge-stale-human-gates-formula" "$LAST_FORMULA_GATE"
+    else
+        tb_write_cursor "renudge-stale-human-gates-formula" "-"
+    fi
+fi
+
+tb_log "$((RENUDGED + FAILED))" "$SCOPES_DEFERRED"
 
 # Prune entries older than RETENTION so the state file stays bounded.
 RETENTION_S="$(duration_to_seconds "$RETENTION")"

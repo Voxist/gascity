@@ -1815,6 +1815,530 @@ exit 1
 	}
 }
 
+// orphanSweepScopeCursorAfter reads the tick-budget scope cursor the sweep
+// wrote under the city's cache dir and returns its `after` value (nil when
+// the cursor is cleared — the walk wrapped).
+func orphanSweepScopeCursorAfter(t *testing.T, cityDir string) *string {
+	t.Helper()
+	path := filepath.Join(cityDir, ".gc", "cache", "orphan-sweep.cursor")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", path, err)
+	}
+	var cursor struct {
+		After *string `json:"after"`
+	}
+	if err := json.Unmarshal(raw, &cursor); err != nil {
+		t.Fatalf("scope cursor %s is not valid JSON: %v\n%s", path, err, raw)
+	}
+	return cursor.After
+}
+
+// orphanSweepThreeRigStub writes the fake gc for the scope-cursor tests: HQ
+// plus rigs alpha/beta/gamma, each staging one orphan bead with a dead
+// assignee. ORPHAN_SWEEP_ALPHA_SESSION_SLEEP makes alpha's rig session list
+// slow, so VOXIST_TICK_BUDGET_S_ORPHAN_SWEEP can be sized to break the walk
+// between alpha and beta.
+func orphanSweepThreeRigStub(t *testing.T, binDir string) {
+	t.Helper()
+	writeExecutable(t, filepath.Join(binDir, "gc"), `#!/bin/sh
+printf '%s %s\n' "$(date +%s)" "$*" >> "$GC_CALL_LOG"
+`+orphanSweepGateStubArm+`if [ "$1" = "--rig" ]; then
+  rig="$2"
+  shift 2
+else
+  rig=""
+fi
+case "$1" in
+  mail)
+    exit 0
+    ;;
+  config)
+    if [ "$2" = "explain" ]; then
+      cat <<'EOF'
+Agent: project/worker
+  source: pack
+EOF
+      exit 0
+    fi
+    ;;
+  rig)
+    if [ "$2" = "list" ] && [ "$3" = "--json" ]; then
+      printf '{"rigs":[{"name":"hq","hq":true},{"name":"alpha","hq":false},{"name":"beta","hq":false},{"name":"gamma","hq":false}]}\n'
+      exit 0
+    fi
+    ;;
+  session)
+    if [ "$2" = "list" ] && [ "$3" = "--json" ]; then
+      if [ "$rig" = "alpha" ] && [ -n "${ORPHAN_SWEEP_ALPHA_SESSION_SLEEP:-}" ]; then
+        sleep "$ORPHAN_SWEEP_ALPHA_SESSION_SLEEP"
+      fi
+      printf '{"sessions":[{"id":"orphan-sweep-test-keepalive","session_name":"orphan-sweep-test-keepalive","closed":false}],"summary":{},"filters":{},"schema_version":"1"}\n'
+      exit 0
+    fi
+    ;;
+  bd)
+    if [ "$2" = "list" ]; then
+      case "$4" in
+        alpha)
+          cat <<'EOF'
+[
+  {"id":"ga-alpha-orphan","status":"in_progress","assignee":"missing-alpha-session"}
+]
+EOF
+          ;;
+        beta)
+          cat <<'EOF'
+[
+  {"id":"ga-beta-orphan","status":"in_progress","assignee":"missing-beta-session"}
+]
+EOF
+          ;;
+        gamma)
+          cat <<'EOF'
+[
+  {"id":"ga-gamma-orphan","status":"in_progress","assignee":"missing-gamma-session"}
+]
+EOF
+          ;;
+        *)
+          cat <<'EOF'
+[
+  {"id":"ga-hq-orphan","status":"in_progress","assignee":"missing-hq-session"}
+]
+EOF
+          ;;
+      esac
+      exit 0
+    fi
+    if [ "$2" = "show" ]; then
+      case "$3" in
+        ga-hq-orphan)
+          printf '[{"id":"ga-hq-orphan","status":"in_progress","assignee":"missing-hq-session"}]\n'
+          ;;
+        ga-alpha-orphan)
+          printf '[{"id":"ga-alpha-orphan","status":"in_progress","assignee":"missing-alpha-session"}]\n'
+          ;;
+        ga-beta-orphan)
+          printf '[{"id":"ga-beta-orphan","status":"in_progress","assignee":"missing-beta-session"}]\n'
+          ;;
+        ga-gamma-orphan)
+          printf '[{"id":"ga-gamma-orphan","status":"in_progress","assignee":"missing-gamma-session"}]\n'
+          ;;
+        *)
+          exit 1
+          ;;
+      esac
+      exit 0
+    fi
+    if [ "$2" = "release-if-current" ]; then
+      printf 'released\n'
+      exit 0
+    fi
+    ;;
+esac
+exit 1
+`)
+}
+
+// TestOrphanSweepScopeCursorClearsAfterCompletedWalk pins the vp-3vk1o fix:
+// the scope cursor is written ONLY on a throttled break. After a completed
+// un-throttled walk the cursor must be cleared — the resume scan skips
+// everything up to and INCLUDING the cursor scope, so a cursor left on the
+// last rig makes the next tick stage zero rig scopes (the every-other-tick
+// fan-out gap). The second tick here is that next tick: with the bug it
+// resets only the HQ orphan; with the fix it fans out to all three rigs
+// again.
+func TestOrphanSweepScopeCursorClearsAfterCompletedWalk(t *testing.T) {
+	cityDir := t.TempDir()
+	binDir := t.TempDir()
+	orphanSweepThreeRigStub(t, binDir)
+
+	runSweep := func(gcLog string) string {
+		script := coreScriptPath("orphan-sweep.sh")
+		cmd := exec.Command(script)
+		cmd.Env = mergeTestEnv(map[string]string{
+			"GC_CITY":      cityDir,
+			"GC_CITY_PATH": cityDir,
+			"GC_CALL_LOG":  gcLog,
+			"PATH":         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		})
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, out)
+		}
+		return string(out)
+	}
+
+	run1 := runSweep(filepath.Join(t.TempDir(), "gc1.log"))
+	if !strings.Contains(run1, "orphan-sweep: reset 4 orphaned beads") {
+		t.Fatalf("tick 1 did not judge HQ plus all three rig scopes:\n%s", run1)
+	}
+	if after := orphanSweepScopeCursorAfter(t, cityDir); after != nil {
+		t.Fatalf("cursor left on scope %q after a completed walk; the next tick would skip the whole rig fan-out", *after)
+	}
+
+	// Tick 2: same city, so the cursor tick 1 wrote is the one tick 2 reads.
+	run2Log := filepath.Join(t.TempDir(), "gc2.log")
+	run2 := runSweep(run2Log)
+	if !strings.Contains(run2, "orphan-sweep: reset 4 orphaned beads") {
+		t.Fatalf("tick 2 after a completed walk did not re-run the rig fan-out:\n%s", run2)
+	}
+	logData, err := os.ReadFile(run2Log)
+	if err != nil {
+		t.Fatalf("ReadFile(gc log): %v", err)
+	}
+	for _, rig := range []string{"alpha", "beta", "gamma"} {
+		if !strings.Contains(string(logData), "bd list --rig "+rig) {
+			t.Fatalf("tick 2 never staged rig %s (the every-other-tick gap):\n%s", rig, logData)
+		}
+	}
+	if after := orphanSweepScopeCursorAfter(t, cityDir); after != nil {
+		t.Fatalf("tick 2 left the cursor on scope %q after another completed walk", *after)
+	}
+}
+
+// TestOrphanSweepScopeCursorResumesAfterThrottledBreak pins the other half
+// of the vp-3vk1o fix: a throttled break mid-fan-out writes the LAST STAGED
+// scope, and the next tick resumes strictly after it. The budget (11s) lets
+// HQ and alpha run (alpha's session list sleeps 4s) and expires before
+// beta's guard; tick 2 then stages beta and gamma — not alpha again — and,
+// completing, clears the cursor.
+func TestOrphanSweepScopeCursorResumesAfterThrottledBreak(t *testing.T) {
+	cityDir := t.TempDir()
+	binDir := t.TempDir()
+	orphanSweepThreeRigStub(t, binDir)
+
+	script := coreScriptPath("orphan-sweep.sh")
+
+	// Tick 1: budget expires between alpha and beta.
+	run1Log := filepath.Join(t.TempDir(), "gc1.log")
+	cmd := exec.Command(script)
+	cmd.Env = mergeTestEnv(map[string]string{
+		"GC_CITY":                           cityDir,
+		"GC_CITY_PATH":                      cityDir,
+		"GC_CALL_LOG":                       run1Log,
+		"PATH":                              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"VOXIST_TICK_BUDGET_S_ORPHAN_SWEEP": "11",
+		"ORPHAN_SWEEP_ALPHA_SESSION_SLEEP":  "4",
+	})
+	run1Out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, run1Out)
+	}
+	// A throttled tick is a short tick, not a failed one: exit 0, the tick
+	// line printed, nothing judged this tick (the budget went into staging
+	// alpha; the judge loop is budget-gated too — rows are re-staged and
+	// judged when their scope next runs).
+	if !strings.Contains(string(run1Out), "orphan-sweep: tick ") {
+		t.Fatalf("throttled tick 1 printed no tick line:\n%s", run1Out)
+	}
+	if after := orphanSweepScopeCursorAfter(t, cityDir); after == nil || *after != "alpha" {
+		t.Fatalf("throttled break did not park the cursor on the last staged scope alpha (got %v)", after)
+	}
+	log1, err := os.ReadFile(run1Log)
+	if err != nil {
+		t.Fatalf("ReadFile(gc log): %v", err)
+	}
+	for _, rig := range []string{"beta", "gamma"} {
+		if strings.Contains(string(log1), "bd list --rig "+rig) {
+			t.Fatalf("tick 1 staged rig %s after the budget should have expired:\n%s", rig, log1)
+		}
+	}
+
+	// Tick 2: fresh budget, same city — resumes strictly after alpha. HQ
+	// re-runs every tick by contract; alpha is the cursor (already staged
+	// last tick, its rows deferred to the wrap); beta and gamma complete
+	// the walk, which clears the cursor.
+	run2Log := filepath.Join(t.TempDir(), "gc2.log")
+	cmd = exec.Command(script)
+	cmd.Env = mergeTestEnv(map[string]string{
+		"GC_CITY":      cityDir,
+		"GC_CITY_PATH": cityDir,
+		"GC_CALL_LOG":  run2Log,
+		"PATH":         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+	})
+	run2Out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, run2Out)
+	}
+	if !strings.Contains(string(run2Out), "orphan-sweep: reset 3 orphaned beads") {
+		t.Fatalf("tick 2 output = %q, want the HQ + beta + gamma judgment", run2Out)
+	}
+	log2, err := os.ReadFile(run2Log)
+	if err != nil {
+		t.Fatalf("ReadFile(gc log): %v", err)
+	}
+	if strings.Contains(string(log2), "bd list --rig alpha") {
+		t.Fatalf("tick 2 re-staged the cursor scope alpha instead of resuming after it:\n%s", log2)
+	}
+	for _, rig := range []string{"beta", "gamma"} {
+		if !strings.Contains(string(log2), "bd list --rig "+rig) {
+			t.Fatalf("tick 2 did not resume with rig %s:\n%s", rig, log2)
+		}
+	}
+	if after := orphanSweepScopeCursorAfter(t, cityDir); after != nil {
+		t.Fatalf("tick 2 completed the walk but left the cursor on scope %q", *after)
+	}
+
+	// Tick 3: the deferred rows were never lost — the wrap re-stages every
+	// scope, and alpha's orphan is finally judged with the rest.
+	run3Log := filepath.Join(t.TempDir(), "gc3.log")
+	cmd = exec.Command(script)
+	cmd.Env = mergeTestEnv(map[string]string{
+		"GC_CITY":      cityDir,
+		"GC_CITY_PATH": cityDir,
+		"GC_CALL_LOG":  run3Log,
+		"PATH":         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+	})
+	run3Out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, run3Out)
+	}
+	if !strings.Contains(string(run3Out), "orphan-sweep: reset 4 orphaned beads") {
+		t.Fatalf("tick 3 output = %q, want the full HQ + alpha + beta + gamma judgment", run3Out)
+	}
+}
+
+// TestOrphanSweepUnknownScopeCursorRestartsAtTop pins the unknown-cursor
+// contract of the scope resume scan. A cursor whose scope VANISHED — the rig
+// was suspended or removed between ticks, so the rig list no longer names it
+// — never matches the scan, and before the fix the scan then skipped EVERY
+// rig: RESUMED stayed 0, the sweep staged zero rig scopes (HQ only) for one
+// tick, and the deferral was silent (the controller logs an exec order's
+// output only on a non-zero exit), while the in-code comment claimed a
+// restart-at-top fallback that only tb_batch_after implemented. The contract
+// is tb_batch_after's: an unknown cursor restarts at the top; losing the
+// position costs one repeated batch, never a skipped fan-out.
+func TestOrphanSweepUnknownScopeCursorRestartsAtTop(t *testing.T) {
+	cityDir := t.TempDir()
+	binDir := t.TempDir()
+	orphanSweepThreeRigStub(t, binDir)
+
+	// A cursor naming rig zeta, which the stub's rig list (alpha/beta/gamma)
+	// does not contain. The cache dir pre-exists the way a live city has it.
+	cacheDir := filepath.Join(cityDir, ".gc", "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", cacheDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "orphan-sweep.cursor"), []byte(`{"after":"zeta"}`), 0o644); err != nil {
+		t.Fatalf("WriteFile(cursor): %v", err)
+	}
+
+	gcLog := filepath.Join(t.TempDir(), "gc.log")
+	script := coreScriptPath("orphan-sweep.sh")
+	cmd := exec.Command(script)
+	cmd.Env = mergeTestEnv(map[string]string{
+		"GC_CITY":      cityDir,
+		"GC_CITY_PATH": cityDir,
+		"GC_CALL_LOG":  gcLog,
+		"PATH":         binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+	})
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, out)
+	}
+	if !strings.Contains(string(out), "orphan-sweep: reset 4 orphaned beads") {
+		t.Fatalf("an unmatched scope cursor skipped the rig fan-out (want the HQ + alpha + beta + gamma judgment):\n%s", out)
+	}
+	logData, err := os.ReadFile(gcLog)
+	if err != nil {
+		t.Fatalf("ReadFile(gc log): %v", err)
+	}
+	for _, rig := range []string{"alpha", "beta", "gamma"} {
+		if !strings.Contains(string(logData), "bd list --rig "+rig) {
+			t.Fatalf("an unknown cursor never staged rig %s:\n%s", rig, logData)
+		}
+	}
+	if after := orphanSweepScopeCursorAfter(t, cityDir); after != nil {
+		t.Fatalf("the restart-from-top walk completed but left the cursor on scope %q", *after)
+	}
+}
+
+// TestOrphanSweepScopeCursorWrittenUnderContractPath runs the sweep under
+// EXACTLY the pinned nine-tool PATH (no system PATH appended, as the other
+// cleanroom orphan-sweep tests do) and asserts the sweep's scope cursor
+// actually lands in the city cache. This is the seam the 2026-12-07 review
+// faulted in tb_write_cursor: under the contract PATH the old write aborted
+// on the missing mkdir and the cursor silently never persisted — invisible
+// to CI because every cursor-asserting test ran with the system PATH
+// appended, so mkdir was always available. The cache dir pre-exists the way
+// a live city has it; the contract sandbox has no mkdir to lean on.
+func TestOrphanSweepScopeCursorWrittenUnderContractPath(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", binDir, err)
+	}
+	for _, name := range []string{"bash", "cat", "dirname", "mktemp", "jq", "awk", "grep", "sed", "rm"} {
+		linkTestPathTool(t, binDir, name)
+	}
+	gcLog := filepath.Join(root, "gc.log")
+	if err := os.WriteFile(gcLog, nil, 0o644); err != nil {
+		t.Fatalf("WriteFile(%s): %v", gcLog, err)
+	}
+	fakeGC := filepath.Join(binDir, "gc")
+	writeStrictOrphanSweepGCStub(t, fakeGC)
+
+	cacheDir := filepath.Join(root, "city", ".gc", "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", cacheDir, err)
+	}
+
+	env := orphanSweepCleanroomEnv(t, root, binDir, gcLog, orphanSweepCleanroomEnvConfig{
+		hqJSON:             "[]",
+		rigJSON:            "[]",
+		hqSessionsJSON:     orphanSweepSessionListJSON(t),
+		rigSessionsJSON:    orphanSweepSessionListJSON(t),
+		configuredIdentity: "project-alpha/gastown.refinery",
+		orphanID:           "gc-wisp-orphan-contract-9",
+		orphanAssignee:     "project-alpha/gone.worker",
+	})
+	assertOrphanSweepFakeGC(t, env, filepath.Join(binDir, "bash"), fakeGC, gcLog)
+
+	script := coreScriptPath("orphan-sweep.sh")
+	cmd := exec.Command(script)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, orphanSweepFailureContext(out, gcLog))
+	}
+
+	raw, err := os.ReadFile(filepath.Join(cacheDir, "orphan-sweep.cursor"))
+	if err != nil {
+		t.Fatalf("the sweep never persisted its scope cursor under the contract PATH: %v\n%s", err, orphanSweepFailureContext(out, gcLog))
+	}
+	var cursor struct {
+		After *string `json:"after"`
+	}
+	if err := json.Unmarshal(raw, &cursor); err != nil {
+		t.Fatalf("scope cursor written under the contract PATH is not valid JSON: %v\n%s", err, raw)
+	}
+	if cursor.After != nil {
+		t.Fatalf("completed cleanroom walk left the cursor on scope %q", *cursor.After)
+	}
+}
+
+// TestTickBudgetWriteCursorPersistsUnderContractPath drives tb_write_cursor
+// directly under EXACTLY the pinned nine-tool PATH and asserts both the
+// value and the clear writes land. The sweep-level test above covers the
+// call site's clear write; this covers the value path's JSON (the `after`
+// carry-over, with the informational `at` stamp where bash carries the epoch
+// variables — they are shell built-ins, not tools, so the restricted PATH
+// keeps them).
+func TestTickBudgetWriteCursorPersistsUnderContractPath(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", binDir, err)
+	}
+	for _, name := range []string{"bash", "cat", "dirname", "mktemp", "jq", "awk", "grep", "sed", "rm"} {
+		linkTestPathTool(t, binDir, name)
+	}
+	cursorDir := filepath.Join(root, "cursors")
+	if err := os.MkdirAll(cursorDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", cursorDir, err)
+	}
+
+	snippet := fmt.Sprintf(`
+. %q
+tb_write_cursor contract "ga-bead-9"
+cat "$VOXIST_ORDER_CURSOR_DIR/contract.cursor"
+tb_write_cursor contract -
+cat "$VOXIST_ORDER_CURSOR_DIR/contract.cursor"
+`, coreScriptPath("_tick_budget.sh"))
+	cmd := exec.Command(filepath.Join(binDir, "bash"), "-c", snippet)
+	cmd.Env = []string{
+		"PATH=" + binDir,
+		"VOXIST_ORDER_CURSOR_DIR=" + cursorDir,
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("tb_write_cursor failed under the contract PATH: %v\n%s", err, out)
+	}
+	lines := nonEmptyLogLines(string(out))
+	if len(lines) < 2 {
+		t.Fatalf("expected both cursor writes on stdout, got:\n%s", out)
+	}
+	var value, cleared struct {
+		After *string `json:"after"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &value); err != nil {
+		t.Fatalf("value cursor is not valid JSON: %v\n%s", err, out)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &cleared); err != nil {
+		t.Fatalf("cleared cursor is not valid JSON: %v\n%s", err, out)
+	}
+	if value.After == nil || *value.After != "ga-bead-9" {
+		t.Fatalf("value cursor after = %v, want ga-bead-9\n%s", value.After, out)
+	}
+	if cleared.After != nil {
+		t.Fatalf("cleared cursor after = %v, want null\n%s", cleared.After, out)
+	}
+}
+
+// TestTickBudgetTimeoutPreservesGcTrace pins tb_timeout's shell-function
+// seam: timeout(1) execs a PATH binary, so running the traced `gc` function
+// (_bd_trace.sh overrides gc so each bd passthrough writes its JSONL record)
+// through it would silently drop the trace on Linux — where timeout exists —
+// while macOS kept it. A fake timeout on the PATH (present on every host, so
+// this pins the fix everywhere) must never be entered, the wrapped call must
+// still run, and the trace record must land.
+func TestTickBudgetTimeoutPreservesGcTrace(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", binDir, err)
+	}
+	for _, name := range []string{"bash", "cat", "dirname", "mktemp", "jq", "awk", "grep", "sed", "rm"} {
+		linkTestPathTool(t, binDir, name)
+	}
+	writeExecutable(t, filepath.Join(binDir, "gc"), `#!/bin/sh
+printf 'gc-binary-ran\n' >> "$GC_TEST_BIN_LOG"
+`)
+	writeExecutable(t, filepath.Join(binDir, "timeout"), `#!/bin/sh
+printf 'timeout-executed\n' >> "$GC_TEST_BIN_LOG"
+shift
+exec "$@"
+`)
+
+	tracePath := filepath.Join(root, "trace.jsonl")
+	binLog := filepath.Join(root, "bin.log")
+	snippet := fmt.Sprintf(`
+. %q tb-timeout-trace-test
+. %q
+tb_timeout 30 gc bd list
+`, coreScriptPath("_bd_trace.sh"), coreScriptPath("_tick_budget.sh"))
+	cmd := exec.Command(filepath.Join(binDir, "bash"), "-c", snippet)
+	cmd.Env = []string{
+		"PATH=" + binDir,
+		"GC_BD_TRACE_JSON=" + tracePath,
+		"GC_TEST_BIN_LOG=" + binLog,
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("tb_timeout gc call failed: %v\n%s", err, out)
+	}
+
+	binLogData, err := os.ReadFile(binLog)
+	if err != nil {
+		t.Fatalf("ReadFile(bin log): %v\n%s", err, out)
+	}
+	if strings.Contains(string(binLogData), "timeout-executed") {
+		t.Fatalf("tb_timeout exec'd the traced gc function through timeout(1); the bd trace record would be silently dropped on Linux:\n%s", binLogData)
+	}
+	if !strings.Contains(string(binLogData), "gc-binary-ran") {
+		t.Fatalf("the wrapped gc call never ran:\n%s", binLogData)
+	}
+	traceData, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatalf("tb_timeout dropped the bd trace record: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(traceData), "gc-bd") || !strings.Contains(string(traceData), "bd list") {
+		t.Fatalf("trace record = %q, want a gc-bd record for the bd list passthrough", traceData)
+	}
+}
+
 func TestOrphanSweepPreservesProtectedInProgressEphemeralMoleculeWisp(t *testing.T) {
 	tests := []struct {
 		name               string
@@ -1940,7 +2464,7 @@ func TestOrphanSweepPreservesProtectedInProgressEphemeralMoleculeWisp(t *testing
 			if err != nil {
 				t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, orphanSweepFailureContext(out, gcLog))
 			}
-			if got, want := strings.TrimSpace(string(out)), "orphan-sweep: reset 1 orphaned beads"; got != want {
+			if got, want := orphanSweepOutputWithoutTickLine(out), "orphan-sweep: reset 1 orphaned beads"; got != want {
 				t.Fatalf("orphan-sweep output = %q, want %q\n%s", got, want, orphanSweepFailureContext(out, gcLog))
 			}
 
@@ -2034,7 +2558,7 @@ func TestOrphanSweepPreservesLivePoolOwnerInOversizedSessionSnapshot(t *testing.
 	if err != nil {
 		t.Fatalf("%s failed: %v\n%s", filepath.Base(script), err, orphanSweepFailureContext(out, gcLog))
 	}
-	if got, want := strings.TrimSpace(string(out)), "orphan-sweep: reset 1 orphaned beads"; got != want {
+	if got, want := orphanSweepOutputWithoutTickLine(out), "orphan-sweep: reset 1 orphaned beads"; got != want {
 		t.Fatalf("orphan-sweep output = %q, want %q\n%s", got, want, orphanSweepFailureContext(out, gcLog))
 	}
 	logData, err := os.ReadFile(gcLog)
@@ -2264,6 +2788,16 @@ func assertOrphanSweepFakeGC(t *testing.T, env []string, bashPath, fakeGC, gcLog
 	if got := strings.TrimSpace(string(out)); got != fakeGC {
 		t.Fatalf("command -v gc = %q, want %q\n%s", got, fakeGC, orphanSweepFailureContext(out, gcLog))
 	}
+}
+
+// orphanSweepTickBudgetLine matches the tick-budget timing line the sweep
+// prints to stderr once per tick (vp-psukt). The restricted-PATH contract
+// tests assert the sweep's remaining output exactly, so the standing line
+// is stripped like the cross-rig-deps summary test strips its own.
+var orphanSweepTickBudgetLine = regexp.MustCompile(`(?m)^orphan-sweep: tick [\d.]+s — \d+ processed, \d+ deferred.*\n?`)
+
+func orphanSweepOutputWithoutTickLine(out []byte) string {
+	return strings.TrimSpace(orphanSweepTickBudgetLine.ReplaceAllString(string(out), ""))
 }
 
 func orphanSweepFailureContext(output []byte, callLogPath string) string {
@@ -13207,8 +13741,11 @@ func TestCrossRigDepsReportsResolvedSummary(t *testing.T) {
 	}
 	// The script passes `gc bd query` stderr through so a bd refusal reaches
 	// the order log, so the fake gc's stderr warning shares the combined
-	// output; everything else must be exactly the summary line.
-	got := strings.TrimSpace(strings.ReplaceAll(string(out), maintenanceGCStderrNoise+"\n", ""))
+	// output; the tick-budget timing line (vp-psukt) is the order's other
+	// standing stderr line — one per tick, by the helper's contract. Both
+	// are known noise; everything else must be exactly the summary line.
+	tickLine := regexp.MustCompile(`(?m)^cross-rig-deps: tick [\d.]+s — \d+ processed, \d+ deferred.*$`)
+	got := strings.TrimSpace(tickLine.ReplaceAllString(strings.ReplaceAll(string(out), maintenanceGCStderrNoise+"\n", ""), ""))
 	if want := "cross-rig-deps: resolved 1 cross-rig dependencies"; got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
 	}
@@ -14886,7 +15423,9 @@ func TestOrphanSweepDeclaresNothingForBenignReleaseRace(t *testing.T) {
 	if !strings.Contains(run.log, "bd release-if-current ga-hook-raced gc-d34d1") {
 		t.Fatalf("the dead holder's claim was never offered for release\n%s", run.context())
 	}
-	if strings.Contains(run.out, "orphan-sweep:") {
+	// The tick-budget timing line (vp-psukt) is unconditional per-tick
+	// measurement, not a summary: judge only the sweep's other output.
+	if strings.Contains(orphanSweepTickBudgetLine.ReplaceAllString(run.out, ""), "orphan-sweep:") {
 		t.Fatalf("a benign release race produced a summary:\n%s", run.out)
 	}
 	if outcome, ok := run.outcome(t); ok {

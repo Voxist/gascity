@@ -32,6 +32,12 @@ esac
 . "$__SCRIPT_DIR/_bd_trace.sh" "orphan-sweep"
 # shellcheck disable=SC1091
 . "$__SCRIPT_DIR/order_outcome.sh"
+# shellcheck disable=SC1091
+. "$__SCRIPT_DIR/_tick_budget.sh"
+# Tick budget: 120s default = 0.5 x the order's explicit 4m timeout
+# (vc-djwg ratio). VOXIST_TICK_BUDGET_S_ORPHAN_SWEEP overrides; see
+# _tick_budget.sh for the contract.
+tb_init "orphan-sweep" 120
 
 # Where the recovery summary goes. Cities that staff a coordinator role (e.g.
 # the gastown pack's mayor) can point this at it; "human" is the reserved
@@ -60,7 +66,7 @@ SESSION_TMP=$(mktemp) || {
 trap 'rm -f "$TMP" "$SESSION_TMP"' EXIT
 
 RIG_NAMES=""
-RIG_LIST=$(gc rig list --json 2>/dev/null) || RIG_LIST=""
+RIG_LIST=$(tb_timeout "$(tb_call_timeout 30)" gc rig list --json 2>/dev/null) || RIG_LIST=""
 if [ -n "$RIG_LIST" ]; then
     RIG_NAMES=$(echo "$RIG_LIST" | jq -r '.rigs[] | select(.hq == false and (.suspended // false) == false) | .name' 2>/dev/null) || RIG_NAMES=""
 fi
@@ -69,7 +75,7 @@ append_session_list() {
     local session_fetch_tmp
     local row_count
     session_fetch_tmp=$(mktemp) || return 1
-    if "$@" >"$session_fetch_tmp" 2>/dev/null; then
+    if tb_timeout "$(tb_call_timeout 30)" "$@" >"$session_fetch_tmp" 2>/dev/null; then
         # An exit-0 response that parses to zero session rows carries no
         # liveness evidence at all. A city always has at least the calling
         # session live, so zero rows is never a legitimate steady state --
@@ -110,7 +116,7 @@ read_federated_claims() {
         FEDERATED_READ_ERROR="gc ready --status in_progress was not run: mktemp failed"
         return 1
     }
-    gc ready --status in_progress --json >"$out" 2>"$err_tmp" || rc=$?
+    tb_timeout "$(tb_call_timeout 120)" gc ready --status in_progress --json >"$out" 2>"$err_tmp" || rc=$?
     if [ "$rc" -eq 0 ] && jq -e 'type == "array"' "$out" >/dev/null 2>&1; then
         rm -f "$err_tmp"
         return 0
@@ -159,7 +165,17 @@ append_hq_scope() {
         rm -f "$bead_fetch_tmp" "$federated_tmp"
         return 1
     }
-    gc bd list --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp" || true
+    # Timeout-gated so a storm-stuck read cannot eat the scope's whole
+    # budget. The fetch STAGES ONLY through append_scope_rows below —
+    # never straight into $TMP: the dedupe pass keeps the FIRST row per
+    # bead id, and a raw row carries no _gc_scope tag, so raw rows staged
+    # ahead of the tagged ones would win the dedupe and reach the judge
+    # loop untagged, where the claim-row builder drops them and the sweep
+    # judges nothing (the 2026-12-07 CI failure). A failed or truncated
+    # read leaves the fetch tmp empty or unparseable; append_scope_rows
+    # then stages nothing from it (its claims kept, one loud line) — the
+    # same fail-safe as before the budget gate.
+    tb_timeout "$(tb_call_timeout 90)" gc bd list --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp" || true
     # The city's scope also stages the claims only the federated reader
     # returns, between the same two liveness reads. Its rows overlap the scope
     # reads' rows; a scope read's row for an id wins (Step 1c).
@@ -181,7 +197,9 @@ append_rig_scope() {
         rm -f "$bead_fetch_tmp"
         return 1
     }
-    gc bd list --rig "$rig" --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp" || true
+    # Timeout-gated. Staging goes ONLY through append_scope_rows (see
+    # append_hq_scope for why raw rows must never enter $TMP directly).
+    tb_timeout "$(tb_call_timeout 90)" gc bd list --rig "$rig" --status=in_progress --json --limit=0 2>/dev/null >"$bead_fetch_tmp" || true
     append_session_list gc --rig "$rig" session list --json || {
         rm -f "$bead_fetch_tmp"
         return 1
@@ -197,12 +215,66 @@ append_rig_scope() {
 # rows so one stale or unreachable rig does not disable cleanup elsewhere.
 append_hq_scope || exit 0
 
+# Scope cursor (vc-q7hn, load-bearing): the sweep's fixed cost is this
+# staging fan-out — every scope costs two session-list calls and one bd
+# list BEFORE any bead is judged — so under the I/O storm the budget can be
+# spent in staging alone. The cursor is over SCOPES (rigs), not beads: a
+# bead-level cursor would leave the fan-out untouched. A deferred tick
+# resumes after the last completed scope; the HQ scope re-runs every tick
+# (one scope of cost) so the federated read is never skipped entirely.
+SCOPE_CURSOR="$(tb_read_cursor "orphan-sweep")"
+LAST_SCOPE_DONE=""
+RESUMED=1
+if [ -n "$SCOPE_CURSOR" ] && grep -Fxq -- "$SCOPE_CURSOR" <<<"$RIG_NAMES"; then
+    # Resume only from a cursor this tick's rig list can actually match. A
+    # cursor whose scope vanished (the rig was suspended or removed between
+    # ticks, so RIG_NAMES no longer names it) would otherwise never match in
+    # the scan below and skip the ENTIRE rig fan-out for one tick — a silent
+    # deferral, since the controller logs an exec order's output only on a
+    # non-zero exit. Restart at the top instead (tb_batch_after's
+    # unknown-cursor contract): losing the position costs one repeated
+    # batch, never a skipped sweep.
+    RESUMED=0
+fi
+SCOPES_TOTAL=0
+SCOPES_DONE=0
+SCOPE_LOOP_BROKE=0
 while IFS= read -r rig; do
     [ -z "$rig" ] && continue
+    SCOPES_TOTAL=$((SCOPES_TOTAL + 1))
+    if [ "$RESUMED" -eq 0 ]; then
+        # Skip everything up to and including the cursor scope: the prior
+        # tick staged it. Resume strictly after it. The cursor was verified
+        # against this tick's rig list when it was read (an unmatched one
+        # restarts at the top), so a match is guaranteed here.
+        if [ "$rig" = "$SCOPE_CURSOR" ]; then
+            RESUMED=1
+        fi
+        continue
+    fi
+    if tb_expired; then
+        SCOPE_LOOP_BROKE=1
+        break
+    fi
     if ! append_rig_scope "$rig"; then
         echo "orphan-sweep: skipping rig $rig after session-list failure" >&2
     fi
+    LAST_SCOPE_DONE="$rig"
+    SCOPES_DONE=$((SCOPES_DONE + 1))
 done <<<"$RIG_NAMES"
+# Persist the resume point — ONLY on a throttled break, where the next tick
+# must resume strictly after the last scope this tick staged. On a normal
+# loop exit the walk wrapped (every scope reached, or none ran), so the
+# cursor CLEARS (`-`): the resume scan above skips everything up to and
+# INCLUDING the cursor scope, so leaving the last rig on the cursor after a
+# completed walk would make the following tick's resume scan skip the entire
+# rig fan-out and stage zero scopes — the every-other-tick bug (vp-3vk1o).
+if [ "$SCOPE_LOOP_BROKE" -eq 1 ] && [ -n "$LAST_SCOPE_DONE" ]; then
+    tb_write_cursor "orphan-sweep" "$LAST_SCOPE_DONE"
+else
+    tb_write_cursor "orphan-sweep" "-"
+fi
+SCOPES_DEFERRED=$(( SCOPES_TOTAL > SCOPES_DONE ? SCOPES_TOTAL - SCOPES_DONE : 0 ))
 
 # Step 1c: a federated read that did not complete is declared: this pass
 # judged only the claims the gc bd scope reads returned, and on a split city
@@ -227,9 +299,9 @@ fi
 # Step 2: Get all known agent identities from resolved config.
 # `gc config explain` prints Agent.QualifiedName(), including import binding
 # and rig scope. Fall back to the older config-show parser for older binaries.
-AGENTS=$(gc config explain 2>/dev/null | awk '/^Agent: /{print $2}') || AGENTS=""
+AGENTS=$(tb_timeout "$(tb_call_timeout 30)" gc config explain 2>/dev/null | awk '/^Agent: /{print $2}') || AGENTS=""
 if [ -z "$AGENTS" ]; then
-    AGENTS=$(gc config show 2>/dev/null | awk '/^\[\[agent\]\]/{a=1} a && /^[[:space:]]*name[[:space:]]*=/{print; a=0}' | sed 's/.*=[[:space:]]*"\(.*\)"/\1/') || {
+    AGENTS=$(tb_timeout "$(tb_call_timeout 30)" gc config show 2>/dev/null | awk '/^\[\[agent\]\]/{a=1} a && /^[[:space:]]*name[[:space:]]*=/{print; a=0}' | sed 's/.*=[[:space:]]*"\(.*\)"/\1/') || {
         order_outcome_write
         exit 0
     }
@@ -311,7 +383,7 @@ work_bead_still_resettable() {
     local current_status
     local current_assignee
 
-    CURRENT_BEAD_JSON=$(gc bd show "$bead_id" --json 2>/dev/null) || return 1
+    CURRENT_BEAD_JSON=$(tb_timeout "$(tb_call_timeout 30)" gc bd show "$bead_id" --json 2>/dev/null) || return 1
     current_status=$(printf '%s\n' "$CURRENT_BEAD_JSON" | jq -r "$first_bead_jq | .status // empty" 2>/dev/null) || return 1
     current_assignee=$(printf '%s\n' "$CURRENT_BEAD_JSON" | jq -r "$first_bead_jq | .assignee // empty" 2>/dev/null) || return 1
 
@@ -401,7 +473,9 @@ probe_session_candidate() {
     local session_json
     local verdict
     PROBED_SESSION_TERMINAL=0
-    if ! session_json=$(gc bd show "$session_id" --json 2>/dev/null); then
+    # Budget-gated read (vc-q7hn): a session probe that outlives its per-call
+    # bound returns unreadable, which fails toward keeping the claim.
+    if ! session_json=$(tb_timeout "$(tb_call_timeout 30)" gc bd show "$session_id" --json 2>/dev/null); then
         if session_probe_failure_is_unverifiable "$session_id" "$assignee"; then
             note_unreadable_session_candidate "$session_id"
             return 2
@@ -530,7 +604,7 @@ reset_orphan_if_current() {
         scope_args=(--rig "$scope")
     fi
 
-    reset_output=$(gc bd release-if-current "$bead_id" "$expected_assignee" ${scope_args[@]+"${scope_args[@]}"} 2>/dev/null) || return 1
+    reset_output=$(tb_timeout "$(tb_call_timeout 30)" gc bd release-if-current "$bead_id" "$expected_assignee" ${scope_args[@]+"${scope_args[@]}"} 2>/dev/null) || return 1
     reset_state=$(printf '%s\n' "$reset_output" | awk 'NF { print $1; exit }')
     case "$reset_state" in
         released)
@@ -540,7 +614,7 @@ reset_orphan_if_current() {
             # --append-notes whole (notes have no representation in the class
             # store contract), while every store serves --set-metadata. The
             # value is text, so bd and the class store both keep a string.
-            if ! gc bd update "$bead_id" --set-metadata "gc.orphan_sweep_reason=orphan-sweep: reset from assignee $expected_assignee -- no live session matched" ${scope_args[@]+"${scope_args[@]}"} >/dev/null 2>&1; then
+            if ! tb_timeout "$(tb_call_timeout 30)" gc bd update "$bead_id" --set-metadata "gc.orphan_sweep_reason=orphan-sweep: reset from assignee $expected_assignee -- no live session matched" ${scope_args[@]+"${scope_args[@]}"} >/dev/null 2>&1; then
                 echo "orphan-sweep: failed to record the reset cause on $bead_id" >&2
             fi
             return 0
@@ -830,14 +904,21 @@ UNVERIFIABLE=0
 # Count of undeliverable summaries. Load-bearing for the exit code below.
 FAILED=0
 # Process substitution (not a pipe) keeps the loop body in the parent
-# shell so $ORPHANED survives for the summary message below.
+# shell so $ORPHANED survives for the summary message below. The budget
+# guard is at the top of the loop body: a claim whose judgment would start
+# with no room left is deferred to the next tick — never abandoned
+# mid-reset (a reset is a bd write; killing one mid-write is the
+# indeterminate-commit vector vc-q7hn exists to remove).
+JUDGED=0
 while IFS=$'\t' read -r bead_id scope_tok assignee; do
+    tb_expired && break
     if [ "$scope_tok" = untrusted ]; then
         gate_record_reason "$assignee" "its bead id or assignee contains a tab or line break; never asked about or released"
         record_protected_claim "$assignee" "$bead_id"
         continue
     fi
     scope=$(token_scope "$scope_tok")
+    JUDGED=$((JUDGED + 1))
     claim_gate_verdict "$assignee"
     if [ "$GATE_VERDICT" != "local" ]; then
         record_protected_claim "$assignee" "$bead_id"
@@ -873,6 +954,7 @@ while IFS=$'\t' read -r bead_id scope_tok assignee; do
         fi
     fi
 done < <([ -z "$UNRECOGNIZED_ROWS" ] || printf '%s\n' "$UNRECOGNIZED_ROWS")
+tb_log "$JUDGED" "$SCOPES_DEFERRED" "scopes deferred: $SCOPES_DEFERRED"
 
 PROTECTED_DETAIL=""
 if [ "$PROTECTED" -gt 0 ]; then
@@ -924,6 +1006,9 @@ if [ "$ORPHANED" -gt 0 ] || [ "$UNVERIFIABLE" -gt 0 ] || [ "$PROTECTED" -gt 0 ];
         echo "$PROTECTED_DETAIL"
     fi
     if [ "$ORPHANED" -gt 0 ]; then
+        # Plain (unwrapped) on purpose: the escalation summary send is a
+        # one-shot outside every loop, and the Go contract test pins the
+        # literal `if ! gc mail send` loud-fail guard shape here.
         if ! gc mail send "$ESCALATION_TARGET" \
             -s "orphan-sweep: reset $ORPHANED orphaned beads" \
             -m "$SUMMARY${PROTECTED_DETAIL:+
