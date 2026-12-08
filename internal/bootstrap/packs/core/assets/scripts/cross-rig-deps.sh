@@ -68,7 +68,7 @@ if [ "$QUERY_RC" -ne 0 ]; then
     esac
 fi
 [ -z "$QUERY_ERR" ] || printf '%s\n' "$QUERY_ERR" >&2
-[ "$QUERY_RC" -eq 0 ] || exit "$QUERY_RC"
+[ "$QUERY_RC" -eq 0 ] || { tb_log 0 0 "bd query failed rc=$QUERY_RC"; exit "$QUERY_RC"; }
 if [ -z "$CLOSED" ] || [ "$CLOSED" = "[]" ]; then
     tb_log 0 0 "nothing closed recently"
     exit 0
@@ -229,10 +229,12 @@ done <<< "$BATCH_PREFIXES"
 # including the prefix marked not-done above, for one rotation (the
 # vp-3vk1o same-class bug). On a completed loop the walk wrapped, so the
 # batch's own resume point is the correct carry-over (empty clears).
-if [ -n "$LAST_DONE" ]; then
-    tb_write_cursor "cross-rig-deps" "$LAST_DONE"
-elif [ "$BROKE" -eq 1 ]; then
-    tb_write_cursor "cross-rig-deps" "${TB_CURSOR:--}"
+if [ "$BROKE" -eq 1 ]; then
+    if [ -n "$LAST_DONE" ]; then
+        tb_write_cursor "cross-rig-deps" "$LAST_DONE"
+    else
+        tb_write_cursor "cross-rig-deps" "${TB_CURSOR:--}"
+    fi
 else
     tb_write_cursor "cross-rig-deps" "${TB_NEXT_CURSOR:--}"
 fi

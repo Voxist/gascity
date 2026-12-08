@@ -178,7 +178,7 @@ still_held() {
 
 # Pull recent bead.closed events. Best-effort: a read failure must not
 # crash the controller's order loop.
-EVENTS="$(tb_timeout "$(tb_call_timeout 60)" gc events --type bead.closed --since "$LOOKBACK" 2>/dev/null)" || exit 0
+EVENTS="$(tb_timeout "$(tb_call_timeout 60)" gc events --type bead.closed --since "$LOOKBACK" 2>/dev/null)" || { tb_log 0 0 "events fetch failed"; exit 0; }
 [ -n "$EVENTS" ] || { tb_log 0 0 "no close events in lookback"; exit 0; }
 
 BLOCKERS="$(printf '%s\n' "$EVENTS" \
@@ -288,12 +288,14 @@ EOF
 # the whole un-walked batch for one rotation (the vp-3vk1o same-class bug).
 # On a completed loop the walk wrapped, so the batch's own resume point is
 # the correct carry-over (empty clears).
-if [ -n "$LAST_DONE" ]; then
-    tb_write_cursor "cascade-nudge-on-blocker-close" "$LAST_DONE"
-elif [ "$BROKE" -eq 1 ]; then
-    # Keep the prior resume point, or clear (start at top) when there was
-    # none — either way the same batch is re-taken.
-    tb_write_cursor "cascade-nudge-on-blocker-close" "${TB_CURSOR:--}"
+if [ "$BROKE" -eq 1 ]; then
+    if [ -n "$LAST_DONE" ]; then
+        tb_write_cursor "cascade-nudge-on-blocker-close" "$LAST_DONE"
+    else
+        # Keep the prior resume point, or clear (start at top) when there was
+        # none — either way the same batch is re-taken.
+        tb_write_cursor "cascade-nudge-on-blocker-close" "${TB_CURSOR:--}"
+    fi
 else
     tb_write_cursor "cascade-nudge-on-blocker-close" "${TB_NEXT_CURSOR:--}"
 fi

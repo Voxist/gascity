@@ -387,7 +387,7 @@ if [ -z "$FORMULA_GATES_ERROR" ]; then
     FORMULA_CURSOR="$(tb_read_cursor "renudge-stale-human-gates-formula")"
     RESUMED_FORMULA=1
     if [ -n "$FORMULA_CURSOR" ] && [ "$FORMULA_CURSOR" != "-" ] \
-        && grep -Fxq -- "$FORMULA_CURSOR" <<<"$(printf '%s\n' "$FORMULA_GATES" | cut -f1)"; then
+        && grep -Fxq -- "$FORMULA_CURSOR" <<<"$(printf '%s\n' "$FORMULA_GATES" | awk -F'\t' '{print $1}')"; then
         RESUMED_FORMULA=0
     fi
     HAVE_LAST_FORMULA=0
