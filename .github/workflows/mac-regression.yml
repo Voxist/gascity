@@ -319,8 +319,13 @@ jobs:
     # 2026-10-27 resync and was cancelled at 35 with no failing test. It then
     # grew to about 44 minutes of tests plus 6 of setup, and dispatch
     # 43508125363 passed every package yet crossed 50 in post-job cleanup, so
-    # the fork gets 60 (ga-05vt3.49).
-    timeout-minutes: ${{ github.repository == 'gastownhall/gascity' && 35 || 60 }}
+    # the fork gets 60 (ga-05vt3.49). vp-9iihu splits the two heavy
+    # real-subprocess packages (examples/bd/dolt, internal/api) out of the
+    # sweep into a second serial phase under their own -timeout; that costs
+    # a few minutes of lost overlap and, on a loaded runner, would push a
+    # worst case toward the old cap -- a cap cancellation reads as another
+    # verdict-less red, so the fork's cap goes to 75.
+    timeout-minutes: ${{ github.repository == 'gastownhall/gascity' && 35 || 75 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
