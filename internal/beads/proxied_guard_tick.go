@@ -377,6 +377,16 @@ func (g *proxiedGuard) checkGeneration(ctx context.Context, pin Pin, native *Nat
 		}
 	}
 	if proxyendpoint.NewPoolKey(record, pin.Database()).SameGeneration(pin.PoolKey()) {
+		if record.RequiresDataAuth() && pin.Root() == "" {
+			// The cursor re-read (proxiedGuardReadCursors) is a raw
+			// proxyendpoint.Probe on the pinned port: it takes no Record, so
+			// ProbeEndpoint's BDPROXY1 decline does not cover it. It dials
+			// through bd's handshake under pin.Root(); with no root it could
+			// only open a plain MySQL session, which a record that says the
+			// data port accepts only bd's handshake must not get. This
+			// decides nothing.
+			return proxiedGuardUndecided
+		}
 		return proxiedGuardHeld
 	}
 
@@ -719,6 +729,12 @@ func (g *proxiedGuard) checkOwner(ctx context.Context, pin Pin) proxiedGuardStep
 // exist yet, over a handle that retains no idle connection for bd's idle watcher
 // to count. The cost is what the design asked for (one connection per tick) and
 // the numbers are the same numbers.
+//
+// It is the one production caller of the raw Probe primitive, which takes a
+// port rather than a Record and so does not check Record.RequiresDataAuth. It
+// dials through bd's BDPROXY1 handshake under pin.Root(); the tick only reaches
+// it without a root after checkGeneration has returned undecided for a
+// BDPROXY1-marked record.
 //
 // The pair it returns is the EFFECTIVE pair — the raw main cursor and the
 // ignored cursor after the library's reality floor — for the same reason

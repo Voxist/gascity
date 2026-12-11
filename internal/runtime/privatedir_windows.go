@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -155,11 +156,22 @@ func tightenPrivateDir(path string) error {
 	if err := verifyHandleOwner(handle, path, sid); err != nil {
 		return err
 	}
-	if err := applyOwnerOnlyDACL(handle, sid, true); err != nil {
-		return fmt.Errorf("tightening private directory %q: %w", path, err)
-	}
-	if err := verifyHandleDACL(handle, sid, true); err != nil {
-		return fmt.Errorf("verifying private directory %q: %w", path, err)
+	// Setting an inheritable DACL makes Windows visit every entry under the
+	// directory to recompute what it inherits, so the cost grows with the
+	// number of entries: on a root holding thousands of session directories a
+	// call takes a large fraction of a second, and callers make many. A
+	// directory that already carries the owner-only DACL a previous call set
+	// (protected and auto-inherited) is left as it is.
+	if !hasAppliedOwnerOnlyDACL(handle, sid) {
+		if testHookPrivateDirDACLApplied != nil {
+			testHookPrivateDirDACLApplied(path)
+		}
+		if err := applyOwnerOnlyDACL(handle, sid, true); err != nil {
+			return fmt.Errorf("tightening private directory %q: %w", path, err)
+		}
+		if err := verifyHandleDACL(handle, sid, true); err != nil {
+			return fmt.Errorf("verifying private directory %q: %w", path, err)
+		}
 	}
 	return confirmPrivateDir(path, sid)
 }
@@ -167,6 +179,10 @@ func tightenPrivateDir(path string) error {
 // testHookPrivateDirOpened, when set, is called with the path of each
 // directory tightenPrivateDir has opened, before anything is read through it.
 var testHookPrivateDirOpened func(path string)
+
+// testHookPrivateDirDACLApplied, when set, is called with the path of each
+// directory tightenPrivateDir is about to set the owner-only DACL on.
+var testHookPrivateDirDACLApplied func(path string)
 
 // confirmPrivateDir establishes, through a handle that pins the directory, that
 // path names this user's owner-only directory.
@@ -605,17 +621,56 @@ func applyOwnerOnlyDACL(handle syscall.Handle, sid string, directory bool) error
 	return nil
 }
 
+// hasAppliedOwnerOnlyDACL reports whether the directory behind handle carries
+// exactly the DACL applyOwnerOnlyDACL leaves on a directory: owner-only,
+// protected and marked auto-inherited.
+func hasAppliedOwnerOnlyDACL(handle syscall.Handle, sid string) bool {
+	got, err := handleDACLString(handle)
+	if err != nil {
+		return false
+	}
+	want, err := renderedOwnerOnlyDACL(sid, true)
+	if err != nil {
+		return false
+	}
+	rest, ok := strings.CutPrefix(want, "D:P")
+	return ok && got == "D:PAI"+rest
+}
+
 func verifyHandleDACL(handle syscall.Handle, sid string, directory bool) error {
 	got, err := handleDACLString(handle)
 	if err != nil {
 		return err
 	}
-	want := ownerOnlyDACL(sid, directory)
-	autoInherited := "D:PAI" + want[len("D:P"):]
+	want, err := renderedOwnerOnlyDACL(sid, directory)
+	if err != nil {
+		return fmt.Errorf("rendering the owner-only DACL for SID %s: %w", sid, err)
+	}
+	rest, ok := strings.CutPrefix(want, "D:P")
+	if !ok {
+		return fmt.Errorf("the owner-only DACL for SID %s renders as %q, want a protected DACL (D:P)", sid, want)
+	}
+	autoInherited := "D:PAI" + rest
 	if got != want && got != autoInherited {
 		return fmt.Errorf("DACL is %q, want %q or %q", got, want, autoInherited)
 	}
 	return nil
+}
+
+// renderedOwnerOnlyDACL is ownerOnlyDACL as Windows renders a security
+// descriptor's DACL back to SDDL, the form handleDACLString reads.
+// ConvertSecurityDescriptorToStringSecurityDescriptorW writes a well-known
+// account's SID as its SDDL alias: the built-in Administrator (RID 500) as
+// LA, LocalSystem as SY. Compared with the raw SID string instead, the
+// owner-only DACL of every directory such an account creates would be
+// refused.
+func renderedOwnerOnlyDACL(sid string, directory bool) (string, error) {
+	securityDescriptor, err := ownerOnlySecurityDescriptor(sid, directory)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.LocalFree(syscall.Handle(securityDescriptor)) //nolint:errcheck
+	return securityDescriptorDACLString(securityDescriptor)
 }
 
 func handleDACLString(handle syscall.Handle) (string, error) {
@@ -624,7 +679,11 @@ func handleDACLString(handle syscall.Handle) (string, error) {
 		return "", err
 	}
 	defer syscall.LocalFree(syscall.Handle(securityDescriptor)) //nolint:errcheck
+	return securityDescriptorDACLString(securityDescriptor)
+}
 
+// securityDescriptorDACLString renders the DACL of securityDescriptor as SDDL.
+func securityDescriptorDACLString(securityDescriptor uintptr) (string, error) {
 	var raw *uint16
 	r1, _, e1 := procConvertSecurityDescriptorToStringSecurityDescriptorW.Call(
 		securityDescriptor,

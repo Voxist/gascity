@@ -246,9 +246,10 @@ func Catalog() []Entry {
 		builtin(
 			"k8s", "exact:k8s", nil,
 			waivedRuntime(
-				repoSymbol("internal/runtime/k8s", "NewSeamBacked"),
+				repoSymbol("cmd/gc", "k8sProviderFromSession"),
 				time.Date(2026, time.December, 16, 0, 0, 0, 0, time.UTC),
-				"the provider logic passes the full shared runtime contract on a fake k8sOps (internal/runtime/k8s/conformance_test.go#TestK8sSeamBackedConformance) through newSeamBackedFromProvider, the wrapping NewSeamBacked applies. It runs with prebaked=true, so the init-container staging and the workspace-ready wait are not exercised, and neither is the client-go transport in realK8sOps. That test cannot be this claim's proof: NewSeamBacked returns (runtime.Provider, error), and ValidateProofRefs requires the factory to return the constructor call directly as one of its three results, which Go does not allow for a two-result call. Closing it needs a ledger-mechanism decision: proof.go accepting an error-returning constructor, or a NewSeamBacked signature change (vp-8eqrh)."+
+				"no runnable harness proves k8sProviderFromSession() against a live Kubernetes API plus pod exec lifecycle; focused secret-projection tests use fake K8s ops, and no kind/integration-tagged harness exists in internal/runtime/k8s."+
+					" The provider logic passes the full shared runtime contract on a fake k8sOps (internal/runtime/k8s/conformance_test.go#TestK8sSeamBackedConformance) through newSeamBackedFromProvider, the wrapping NewSeamBackedWithConfig applies under k8sProviderFromSession. It runs with prebaked=true, so the init-container staging and the workspace-ready wait are not exercised, and neither is the client-go transport in realK8sOps. That test cannot be this claim's proof: k8sProviderFromSession returns (runtime.Provider, error), and ValidateProofRefs requires the factory to return the constructor call directly as one of its three results, which Go does not allow for a two-result call. Closing it needs a ledger-mechanism decision: proof.go accepting an error-returning constructor, or a constructor signature change (vp-8eqrh)."+
 					" Renewed by owner decision 2026-11-07; the underlying test gap must be fixed separately.",
 			),
 		),

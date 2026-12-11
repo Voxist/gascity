@@ -771,7 +771,8 @@ func TestMCPMailImageUpgradesPatchedOSPackages(t *testing.T) {
 		// apt set, CVE-2026-109518, fixed in 3.0.4.
 		"apt", "libapt-pkg7.0",
 		// libzstd1 CVE-2026-124851, fixed in 1.5.7+dfsg-1+deb13u1; zlib1g
-		// CVE-2026-85091, fixed in 1:1.3.dfsg+really1.3.1-1+deb13u1.
+		// CVE-2026-76844 and CVE-2026-85091, fixed in
+		// 1:1.3.dfsg+really1.3.1-1+deb13u1.
 		"libzstd1", "zlib1g",
 	} {
 		if !strings.Contains(upgrade, "\n    "+pkg+" \\") {

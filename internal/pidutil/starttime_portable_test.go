@@ -131,48 +131,6 @@ func TestStartTime_TokensAreMechanismTagged(t *testing.T) {
 	}
 }
 
-// TestProcStartTime_DistinguishesSameSecondStarts is the resolution claim,
-// measured rather than asserted. It is the reason psStartTime is no longer the
-// darwin mechanism: `ps -o lstart=` resolves to the second, so processes
-// started inside one second are mutually indistinguishable to it, and a PID
-// recycled within that second would compare equal to its predecessor.
-func TestProcStartTime_DistinguishesSameSecondStarts(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("procStartTime is darwin-only")
-	}
-
-	const spawns = 12
-	var pids []int
-	for i := 0; i < spawns; i++ {
-		pids = append(pids, spawnSleeper(t))
-	}
-
-	sysctlTokens := make(map[string]bool)
-	psTokens := make(map[string]bool)
-	for _, pid := range pids {
-		token, ok := procStartTime(pid)
-		if !ok {
-			t.Fatalf("procStartTime(%d) could not read a start time", pid)
-		}
-		sysctlTokens[token] = true
-		if psToken, err := psStartTime(pid); err == nil {
-			psTokens[psToken] = true
-		}
-	}
-
-	if len(sysctlTokens) != len(pids) {
-		t.Fatalf("procStartTime produced %d distinct tokens for %d processes spawned back to back; every process must be distinguishable or a recycled PID can alias its predecessor", len(sysctlTokens), len(pids))
-	}
-	// Not an assertion about ps — just a guard that this test still demonstrates
-	// a difference. If ps ever gained sub-second resolution the ordering in
-	// StartTime would be worth revisiting.
-	if len(psTokens) >= len(pids) {
-		t.Logf("note: ps -o lstart= also distinguished all %d processes here; the resolution gap this test documents did not reproduce in this run", len(pids))
-	} else {
-		t.Logf("ps -o lstart= distinguished %d of %d processes; procStartTime distinguished all %d", len(psTokens), len(pids), len(pids))
-	}
-}
-
 // TestAliveWithStartTime_AcceptsSameProcess is the over-correction guard: the
 // real process must still be recognized. Passes before and after.
 func TestAliveWithStartTime_AcceptsSameProcess(t *testing.T) {

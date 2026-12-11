@@ -266,7 +266,10 @@ go_deps.module_override(
 )
 go_deps.module_override(
     patch_strip = 1,
-    patches = ["//third_party/patches:beads_migrations.patch"],
+    patches = [
+        "//third_party/patches:beads_migrations.patch",
+        "//third_party/patches:beads_pure.patch",
+    ],
     path = "github.com/steveyegge/beads",
 )
 
@@ -280,7 +283,12 @@ go_deps.module_override(
 # applies the root module's replace after version resolution and fetches the
 # replacement by its go.sum hash into the same @com_github_steveyegge_beads
 # repo, so this override and beads_migrations.patch above, both keyed on the
-# original path, apply to the bridged source unchanged.
+# original path, apply to the bridged source unchanged. beads_pure.patch
+# (upstream's pure-Go Darwin lane, gastownhall/gascity#9858) is the fork's
+# copy: the same changes, with its context regenerated against the bridged
+# root BUILD, whose deps also list //internal/storage/dbproxy/proxy
+# (proxy_data.go). Bazel applies patches without fuzz, so upstream's context
+# fails there. When the bridge goes, take upstream's beads_pure.patch back.
 go_deps.gazelle_override(
     build_file_generation = "clean",
     path = "github.com/steveyegge/beads",

@@ -39,7 +39,6 @@ import (
 	"github.com/gastownhall/gascity/internal/supervisor"
 	"github.com/gastownhall/gascity/internal/telemetry"
 	"github.com/gastownhall/gascity/internal/workspacesvc"
-	"golang.org/x/sys/unix"
 )
 
 var (
@@ -983,21 +982,6 @@ func newConfigWatchAttrStamps() *configWatchAttrStamps {
 	return &configWatchAttrStamps{seen: make(map[string]configWatchAttrStamp)}
 }
 
-func statConfigWatchAttrStamp(path string) (configWatchAttrStamp, bool) {
-	var st unix.Stat_t
-	if err := unix.Stat(path, &st); err != nil {
-		return configWatchAttrStamp{}, false
-	}
-	return configWatchAttrStamp{
-		ctime: st.Ctim.Nano(),
-		mtime: st.Mtim.Nano(),
-		size:  st.Size,
-		mode:  uint32(st.Mode), //nolint:unconvert // Darwin's field is uint16.
-		uid:   st.Uid,
-		gid:   st.Gid,
-	}, true
-}
-
 // seed records path, and the regular files directly in it when it is a
 // directory, so the first bare Chmod after the watch starts has a stamp to
 // compare against.
@@ -1050,13 +1034,20 @@ var configWatchRuntimeDirs = []string{".gc", ".beads"}
 
 // configWatchIgnoredDirs are directory names whose contents are never config
 // and that churn constantly in a live city: version control (.git), agent tool
-// state (.omc) and agent scratch space (.scratch). They are matched only below
-// a watch target's root, so a city or pack root that itself sits under one (a
+// state (.omc), agent scratch space (.scratch), and the node_modules and
+// __pycache__ ecosystem trees every other pack-tree walk already skips
+// (config.isIgnoredPackRuntimePath, the cmd_lint walk). Watching them would
+// register thousands of descriptors that carry no config, and because a watch
+// event marks the config dirty, an ordinary commit, fetch or dependency
+// install inside a watched repo would become a full config reload plus a
+// watcher restart (gastownhall/gascity#6033). They are matched only below a
+// watch target's root, so a city or pack root that itself sits under one (a
 // city built in an agent's .scratch) is watched whole. An event at or below
 // one is dropped, and the recursive walk does not descend into them. Pack
-// hashing (config.isIgnoredPackRuntimePath) skips .omc and .scratch at any
-// depth too, so churn there does not move a pack's revision either.
-var configWatchIgnoredDirs = []string{".git", ".omc", ".scratch"}
+// hashing (config.isIgnoredPackRuntimePath) skips .omc, .scratch,
+// node_modules and __pycache__ at any depth too, so churn there does not move
+// a pack's revision either.
+var configWatchIgnoredDirs = []string{".git", ".omc", ".scratch", "node_modules", "__pycache__"}
 
 // configWatchInRuntimeDir reports whether any component of path is one of
 // configWatchRuntimeDirs.

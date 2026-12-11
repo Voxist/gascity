@@ -582,11 +582,11 @@ export type BreakerStateChangedPayload = {
      */
     from: string;
     /**
-     * Operation class, e.g. bd.
+     * Operation class, e.g. bd or session-start.
      */
     op_class: string;
     /**
-     * Store scope (canonical scope root path).
+     * Breaker scope: a store scope root path, or an endpoint key.
      */
     scope: string;
     /**
@@ -1464,7 +1464,7 @@ export type EventEmitRequest = {
     type: string;
 };
 
-export type EventPayload = AdapterEventPayload | AgentClaimsPayload | BackendCredentialResolvedPayload | BeadClaimFailedPayload | BeadClaimLoopHeldPayload | BeadClaimRejectedPayload | BeadClaimReleasedPayload | BeadDeadAssigneeReopenedPayload | BeadEventPayload | BeadWorktreeReapSkippedPayload | BeadWorktreeReapedPayload | BlockedRecomputedPayload | BoundEventPayload | BreakerStateChangedPayload | CityCreateSucceededPayload | CityLifecyclePayload | CityUnregisterSucceededPayload | ConditionalWritesDegradedPayload | ControlCheckUnlaunchablePayload | ControlDispatcherScopeGapPayload | ControlRootSettleFailedPayload | ControlStalledPayload | ControllerTickCompletedPayload | DoctorAlertPayload | ExecutionClaimWindowExpiredPayload | ExecutionStepStalledPayload | FactRecordedPayload | GroupCreatedEventPayload | HookClaimReclaimedStalePayload | InboundEventPayload | MailEventPayload | ManagedDoltRecoverDecisionPayload | MoleculeResolvedPayload | NoPayload | OpChangedPayload | OpsRecordingDegradedPayload | OrderGateTimeoutFailOpenPayload | OrderInapplicablePayload | OrderSkippedPayload | OrderSuppressedPayload | OutboundChannelMismatchPayload | OutboundEventPayload | ProjectIdentityStampedPayload | QuotaObservedPayload | QuotaPollFailedPayload | Record | RequestAcceptedPayload | RequestFailedPayload | RigCreateSucceededPayload | RigProvisionProgressPayload | RotatedPayload | SessionClosedPayload | SessionConfigDriftDeferredPayload | SessionCreateSucceededPayload | SessionCreatedPayload | SessionDemandClaimDivergencePayload | SessionDrainAckedWithAssignedWorkPayload | SessionLifecyclePayload | SessionMessageSucceededPayload | SessionPendingClearedPayload | SessionPendingPayload | SessionPoolSlotRetiredAtDrainDeadlinePayload | SessionProgramStatusShadowPayload | SessionResetStalledPayload | SessionStrandedClaimsPayload | SessionStrandedPayload | SessionSubmitSucceededPayload | SessionUnknownStatePayload | SessionWakeRefusedPayload | StorageBindingOutcomePayload | StorageRigPayload | StoreDiskCriticalPayload | StoreDiskWarnPayload | StoreMaintenanceDonePayload | StoreMaintenanceFailedPayload | SupervisorFsPressureSkippedTickPayload | SupervisorRequestPayload | SupervisorShutdownPayload | SupervisorStartedPayload | UnboundEventPayload | WebhookReceivedPayload | WebhookRejectedPayload | WorkLadderPayload | WorkRateLimitedPayload | WorkerOperationEventPayload;
+export type EventPayload = AdapterEventPayload | AgentClaimsPayload | BackendCredentialResolvedPayload | BeadClaimFailedPayload | BeadClaimLoopHeldPayload | BeadClaimRejectedPayload | BeadClaimReleasedPayload | BeadDeadAssigneeReopenedPayload | BeadEventPayload | BeadWorktreeReapSkippedPayload | BeadWorktreeReapedPayload | BlockedRecomputedPayload | BoundEventPayload | BreakerStateChangedPayload | CityCreateSucceededPayload | CityLifecyclePayload | CityUnregisterSucceededPayload | ConditionalWritesDegradedPayload | ControlCheckUnlaunchablePayload | ControlDispatcherScopeGapPayload | ControlRootSettleFailedPayload | ControlStalledPayload | ControllerTickCompletedPayload | DoctorAlertPayload | ExecutionClaimWindowExpiredPayload | ExecutionStepStalledPayload | FactRecordedPayload | GroupCreatedEventPayload | HookClaimReclaimedStalePayload | InboundEventPayload | MailEventPayload | ManagedDoltRecoverDecisionPayload | MoleculeResolvedPayload | NoPayload | OpChangedPayload | OpsRecordingDegradedPayload | OrderGateTimeoutFailOpenPayload | OrderInapplicablePayload | OrderSkippedPayload | OrderSuppressedPayload | OutboundChannelMismatchPayload | OutboundEventPayload | ProjectIdentityStampedPayload | QuotaObservedPayload | QuotaPollFailedPayload | Record | RequestAcceptedPayload | RequestFailedPayload | RigCreateSucceededPayload | RigProvisionProgressPayload | RotatedPayload | SessionClosedPayload | SessionConfigDriftDeferredPayload | SessionCreateSucceededPayload | SessionCreatedPayload | SessionDemandClaimDivergencePayload | SessionDrainAckedWithAssignedWorkPayload | SessionLifecyclePayload | SessionMessageSucceededPayload | SessionPendingClearedPayload | SessionPendingPayload | SessionPoolSlotRetiredAtDrainDeadlinePayload | SessionProgramStatusShadowPayload | SessionResetStalledPayload | SessionStrandedClaimsPayload | SessionStrandedPayload | SessionSubmitSucceededPayload | SessionUnknownStatePayload | SessionWakeRefusedPayload | StorageBindingOutcomePayload | StorageRigPayload | StoreDegradedPayload | StoreDiskCriticalPayload | StoreDiskWarnPayload | StoreMaintenanceDonePayload | StoreMaintenanceFailedPayload | StoreProbeFailedPayload | StoreRecoveredPayload | SupervisorFsPressureSkippedTickPayload | SupervisorRequestPayload | SupervisorShutdownPayload | SupervisorStartedPayload | UnboundEventPayload | WebhookReceivedPayload | WebhookRejectedPayload | WorkLadderPayload | WorkRateLimitedPayload | WorkerOperationEventPayload;
 
 export type EventRotateAnchor = {
     /**
@@ -2297,6 +2297,10 @@ export type ListBodySessionBindingRecord = {
 };
 
 export type ListBodySessionResponse = {
+    /**
+     * Errors from the active-work lookup that fills each session's active_bead, each naming its rig: the read that failed (timed out, canceled, errored or returned a partial result), the store whose cache was still refreshing its dirty rows when the lookup's time budget ran out, or the store left unread because earlier reads had spent that budget. Every session is still listed; partial and partial_errors report gaps in the list itself. A session whose active bead needed a store read at or after the failure carries none, since that store went unread.
+     */
+    active_work_errors?: Array<string> | null;
     /**
      * The list of items.
      */
@@ -6580,6 +6584,25 @@ export type StorageRigPayload = {
     rig: string;
 };
 
+export type StoreDegradedPayload = {
+    /**
+     * Degradation class: transport, backend, or write-rejection.
+     */
+    class: string;
+    /**
+     * Consecutive failed probe cycles at the trip.
+     */
+    consecutive_fails?: number;
+    /**
+     * Human-readable cause from the failing probe.
+     */
+    reason?: string;
+    /**
+     * Canonical scope root path whose store degraded.
+     */
+    scope: string;
+};
+
 export type StoreDiskCriticalPayload = {
     data_dir: string;
     floor_bytes: number;
@@ -6605,6 +6628,32 @@ export type StoreMaintenanceFailedPayload = {
     error_msg: string;
     snapshot_path?: string;
     stage: string;
+};
+
+export type StoreProbeFailedPayload = {
+    /**
+     * Which probe failed: routed (probe A) or backend (probe B).
+     */
+    probe: string;
+    /**
+     * Human-readable cause from the failing probe.
+     */
+    reason?: string;
+    /**
+     * Canonical scope root path of the failing probe.
+     */
+    scope: string;
+};
+
+export type StoreRecoveredPayload = {
+    /**
+     * Degradation class that recovered, if known.
+     */
+    class?: string;
+    /**
+     * Canonical scope root path whose store recovered.
+     */
+    scope: string;
 };
 
 export type StrandedClaim = {
@@ -7073,6 +7122,12 @@ export type TypedEventStreamEnvelope = ({
 } & TypedEventStreamEnvelopeStorageRigImport) | ({
     type: 'storage.rig_residue';
 } & TypedEventStreamEnvelopeStorageRigResidue) | ({
+    type: 'store.degraded';
+} & TypedEventStreamEnvelopeStoreDegraded) | ({
+    type: 'store.probe_failed';
+} & TypedEventStreamEnvelopeStoreProbeFailed) | ({
+    type: 'store.recovered';
+} & TypedEventStreamEnvelopeStoreRecovered) | ({
     type: 'supervisor.fs_pressure.skipped_tick';
 } & TypedEventStreamEnvelopeSupervisorFsPressureSkippedTick) | ({
     type: 'supervisor.request';
@@ -9339,6 +9394,60 @@ export type TypedEventStreamEnvelopeStorageRigResidue = {
 };
 
 /**
+ * TypedEventStreamEnvelope store.degraded
+ */
+export type TypedEventStreamEnvelopeStoreDegraded = {
+    actor: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: StoreDegradedPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'store.degraded';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
+ * TypedEventStreamEnvelope store.probe_failed
+ */
+export type TypedEventStreamEnvelopeStoreProbeFailed = {
+    actor: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: StoreProbeFailedPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'store.probe_failed';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
+ * TypedEventStreamEnvelope store.recovered
+ */
+export type TypedEventStreamEnvelopeStoreRecovered = {
+    actor: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: StoreRecoveredPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'store.recovered';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
  * TypedEventStreamEnvelope supervisor.fs_pressure.skipped_tick
  */
 export type TypedEventStreamEnvelopeSupervisorFsPressureSkippedTick = {
@@ -9860,6 +9969,12 @@ export type TypedTaggedEventStreamEnvelope = ({
 } & TypedTaggedEventStreamEnvelopeStorageRigImport) | ({
     type: 'storage.rig_residue';
 } & TypedTaggedEventStreamEnvelopeStorageRigResidue) | ({
+    type: 'store.degraded';
+} & TypedTaggedEventStreamEnvelopeStoreDegraded) | ({
+    type: 'store.probe_failed';
+} & TypedTaggedEventStreamEnvelopeStoreProbeFailed) | ({
+    type: 'store.recovered';
+} & TypedTaggedEventStreamEnvelopeStoreRecovered) | ({
     type: 'supervisor.fs_pressure.skipped_tick';
 } & TypedTaggedEventStreamEnvelopeSupervisorFsPressureSkippedTick) | ({
     type: 'supervisor.request';
@@ -12246,6 +12361,63 @@ export type TypedTaggedEventStreamEnvelopeStorageRigResidue = {
     subject?: string;
     ts: string;
     type: 'storage.rig_residue';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
+ * TypedTaggedEventStreamEnvelope store.degraded
+ */
+export type TypedTaggedEventStreamEnvelopeStoreDegraded = {
+    actor: string;
+    city: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: StoreDegradedPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'store.degraded';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
+ * TypedTaggedEventStreamEnvelope store.probe_failed
+ */
+export type TypedTaggedEventStreamEnvelopeStoreProbeFailed = {
+    actor: string;
+    city: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: StoreProbeFailedPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'store.probe_failed';
+    workflow?: WorkflowEventProjection;
+};
+
+/**
+ * TypedTaggedEventStreamEnvelope store.recovered
+ */
+export type TypedTaggedEventStreamEnvelopeStoreRecovered = {
+    actor: string;
+    city: string;
+    depends_on_step_ids?: Array<string>;
+    message?: string;
+    payload: StoreRecoveredPayload;
+    run_id?: string;
+    seq: number;
+    session_id?: string;
+    step_id?: string;
+    subject?: string;
+    ts: string;
+    type: 'store.recovered';
     workflow?: WorkflowEventProjection;
 };
 

@@ -63,6 +63,11 @@ type ProxiedEndpointPayload struct {
 	// PID and ControlPort come from the record as written.
 	PID         int `json:"pid,omitempty"`
 	ControlPort int `json:"control_port,omitempty"`
+	// ControlProto is the record's data-port protocol marker. beads v1.4.0
+	// writes 1; an older bd writes none. A marked proxy's data port accepts
+	// only bd's BDPROXY1 handshake, which the probe completes through bd's
+	// library under the root's secret.
+	ControlProto int `json:"control_proto,omitempty"`
 	// Generation identifies the proxy process without printing its birth
 	// token, which embeds the host's boot id.
 	Generation string `json:"generation,omitempty"`
@@ -232,6 +237,9 @@ func proxiedFallbackStoreMessage(proxied *beads.ProxiedDiagnostic) string {
 
 // inspectProxiedEndpoint reads and classifies a proxied scope's endpoint, and
 // probes its data port when — and only when — the record proves a live proxy.
+// The probe dials through bd's BDPROXY1 handshake under the root
+// (proxyendpoint.DefaultProbeIO), so a marked proxy (control_proto) is probed
+// like an unmarked one and never gets a plain MySQL session.
 //
 // The order is what keeps this read-only and cheap. Reading the record and
 // checking the process table costs two small files and no connection at all; a
@@ -267,6 +275,7 @@ func inspectProxiedEndpoint(scopeRoot, database string) *ProxiedEndpointPayload 
 		Port:             ep.Record.Port,
 		PID:              ep.Record.PID,
 		ControlPort:      ep.Record.ControlPort,
+		ControlProto:     ep.Record.ControlProto,
 		Verdict:          ep.Verdict.String(),
 		Evidence:         ep.Liveness.Evidence.String(),
 		BirthEvidence:    ep.Liveness.Birth.String(),

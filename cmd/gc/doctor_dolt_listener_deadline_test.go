@@ -89,7 +89,9 @@ func TestReadDoltLogStartingServerTimeoutMillisReadsOnlyTheTail(t *testing.T) {
 func TestReadDoltConfigReadTimeoutMillis(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "dolt-config.yaml")
-	if err := writeManagedDoltConfigFile(path, "127.0.0.1", "48770", dir, "warning",
+	// The data directory is a sibling of the config, as in a city: the
+	// config writer refuses a secure_file_priv directory inside data_dir.
+	if err := writeManagedDoltConfigFile(path, "127.0.0.1", "48770", filepath.Join(dir, "data"), "warning",
 		config.DoltConfig{ReadTimeoutMillis: 30000}); err != nil {
 		t.Fatalf("render config: %v", err)
 	}

@@ -298,7 +298,7 @@ func TestCmdOrderSweepTrackingKeepsARunningOrdersMarker(t *testing.T) {
 	marker := createOpenSweepTrackingBead(t, store, "long-runner")
 
 	var stdout, stderr bytes.Buffer
-	code := cmdOrderSweepTrackingForCity(cityPath, cfg, marker.CreatedAt.Add(12*time.Minute), defaultOrderTrackingSweepStaleAfter, false, false, false, false, nil, &stdout, &stderr)
+	code := cmdOrderSweepTrackingForCity(cityPath, cfg, marker.CreatedAt.Add(12*time.Minute), defaultOrderTrackingSweepStaleAfter, 0, false, false, false, false, 0, nil, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("cmdOrderSweepTrackingForCity = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -322,7 +322,7 @@ func TestCmdOrderSweepTrackingFailsLoudWhenOrderTimeoutsCannotBeResolved(t *test
 	marker := createOpenSweepTrackingBead(t, store, "long-runner")
 
 	var stdout, stderr bytes.Buffer
-	code := cmdOrderSweepTrackingForCity(cityPath, cfg, marker.CreatedAt.Add(12*time.Minute), defaultOrderTrackingSweepStaleAfter, false, false, true, false, nil, &stdout, &stderr)
+	code := cmdOrderSweepTrackingForCity(cityPath, cfg, marker.CreatedAt.Add(12*time.Minute), defaultOrderTrackingSweepStaleAfter, 0, false, false, true, false, 0, nil, &stdout, &stderr)
 	if code == 0 {
 		t.Fatalf("cmdOrderSweepTrackingForCity = 0, want non-zero when order timeouts could not be resolved; stderr: %s", stderr.String())
 	}

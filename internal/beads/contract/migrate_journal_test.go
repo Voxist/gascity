@@ -12,6 +12,10 @@ import (
 	"golang.org/x/mod/module"
 )
 
+// migrateDoltModeSrcEnv names the environment variable through which the
+// go_test target hands this test the pinned beads cmd/bd/migrate_dolt_mode.go.
+const migrateDoltModeSrcEnv = "GC_TEST_BEADS_MIGRATE_DOLT_MODE_SRC"
+
 // TestMigrateJournalFileMatchesPinnedBeads reads the name out of the pinned
 // beads module rather than restating it.
 //
@@ -33,14 +37,24 @@ import (
 // resource census (verified — the untagged subprocess baseline rejects it) and
 // that ratchet is shrink-only, so the resolution is inlined instead.
 func TestMigrateJournalFileMatchesPinnedBeads(t *testing.T) {
-	modCache := goModuleCache(t)
 	path, version := linkedBeadsModule(t)
-	escaped, err := module.EscapePath(path)
-	if err != nil {
-		t.Fatalf("escape module path %q: %v", path, err)
+	// Under bazel the pinned source arrives as declared data, named by the
+	// target's env: a pure-Bazel machine has no module cache to read it from.
+	// Bazel fetches a go.mod replacement (the bd library bridge) into the same
+	// repo, so the declared data is the linked module's source either way.
+	srcPath := bazeltest.DataPath(t, migrateDoltModeSrcEnv)
+	if srcPath == "" {
+		escaped, err := module.EscapePath(path)
+		if err != nil {
+			t.Fatalf("escape module path %q: %v", path, err)
+		}
+		srcPath = filepath.Join(goModuleCache(t), escaped+"@"+version, "cmd", "bd", "migrate_dolt_mode.go")
 	}
-	source, err := os.ReadFile(filepath.Join(modCache, escaped+"@"+version, "cmd", "bd", "migrate_dolt_mode.go"))
+	source, err := os.ReadFile(srcPath)
 	if err != nil {
+		if bazeltest.IsBazel() {
+			t.Fatalf("pinned beads %s@%s migrate_dolt_mode.go is not available under bazel test: declare it as data of the test target and name it in %s: %v", path, version, migrateDoltModeSrcEnv, err)
+		}
 		t.Skipf("pinned beads %s@%s is not unpacked in the local module cache: %v", path, version, err)
 	}
 

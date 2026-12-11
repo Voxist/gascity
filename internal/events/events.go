@@ -500,22 +500,6 @@ const (
 	// a rising count is the early-warning tripwire that store contention
 	// is degrading gate evaluation (incident 12 / #2893).
 	OrderGateTimeoutFailOpen = "order.gate_timeout_fail_open"
-	// BreakerStateChanged fires on every resilience breaker state
-	// transition (closed/open/half-open), wired from the breaker
-	// registry's state-change callback.
-	BreakerStateChanged = "breaker.state_changed"
-	// ControllerTickCompleted is the controller heartbeat, emitted once
-	// per completed reconcile tick. The unsampled stream is both the
-	// supervisor doctor's tick-age/slow-tick signal and a sound basis for
-	// tick-period arithmetic — the earlier breach-or-every-10th sampling
-	// made it a biased sample that was complete only by coincidence
-	// (vp-qvqk). One event per tick is patrol-cadence volume, not a hot
-	// path.
-	ControllerTickCompleted = "controller.tick_completed"
-	// DoctorAlert fires when the supervisor-cadence doctor evaluates a
-	// cheap check to red. It is the detector that closes the
-	// detection-at-human-cadence hole (incidents 5 and 11).
-	DoctorAlert = "doctor.alert"
 	// ManagedDoltRecoverDecision fires for every managed-Dolt recover
 	// decision and for the result of every admitted recover (payload in
 	// managed_dolt_recover_payloads.go).
@@ -599,6 +583,34 @@ const (
 	// the GC is skipped to avoid growing the store further.
 	StoreDiskWarn     = "gc.store.disk_warn"
 	StoreDiskCritical = "gc.store.disk_critical"
+
+	// Store-health events. Payloads and the degradation classes live in
+	// storehealth_payloads.go.
+	//
+	// StoreDegraded fires when the store health patrol trips a scope after
+	// a confirmed two-probe divergence (or a persistent write-path
+	// rejection). Its payload carries the degradation class, so subscribers
+	// can tell a wedged transport from a backend fault.
+	StoreDegraded = "store.degraded"
+	// StoreRecovered fires when a previously degraded scope's routed probe
+	// passes again.
+	StoreRecovered = "store.recovered"
+	// StoreProbeFailed fires for a single failed patrol probe before the
+	// consecutive-failure threshold is reached. It is the per-cycle
+	// forensic breadcrumb, not the degradation decision.
+	StoreProbeFailed = "store.probe_failed"
+	// BreakerStateChanged fires on every resilience breaker state
+	// transition (closed, open, half-open).
+	BreakerStateChanged = "breaker.state_changed"
+	// ControllerTickCompleted is the controller heartbeat, emitted once per
+	// completed reconcile tick. The stream is unsampled, so it is both a
+	// tick-age and slow-tick signal and a sound basis for tick-period
+	// arithmetic. One event per tick is patrol-cadence volume, not a hot
+	// path.
+	ControllerTickCompleted = "controller.tick_completed"
+	// DoctorAlert fires when a supervisor-cadence doctor check evaluates
+	// to red.
+	DoctorAlert = "doctor.alert"
 
 	// BackendCredentialResolved records that a credential for a storage
 	// backend was resolved for one scope. The payload names the backend,
@@ -813,6 +825,7 @@ var KnownEventTypes = []string{
 	EventsRotated,
 	StoreMaintenanceDone, StoreMaintenanceFailed,
 	StoreDiskWarn, StoreDiskCritical,
+	StoreDegraded, StoreRecovered, StoreProbeFailed,
 	BreakerStateChanged,
 	ManagedDoltRecoverDecision,
 	ControllerTickCompleted, DoctorAlert,

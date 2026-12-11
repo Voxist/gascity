@@ -465,6 +465,7 @@ func TestClassGateAllowlist(t *testing.T) {
 		"ConditionalAssigneeTransferer": passesClassGate[ConditionalAssigneeTransferer](),
 		"AbsentBlockedReader":           passesClassGate[AbsentBlockedReader](),
 		"CtxLister":                     passesClassGate[CtxLister](),
+		"RefreshingCachedLister":        passesClassGate[RefreshingCachedLister](),
 	} {
 		if !got {
 			t.Errorf("%s is not class-neutral: a gate hides it", name)

@@ -446,6 +446,13 @@ type ProbeIO struct {
 // on driver error text, because "connection refused" and "EOF" are the driver's
 // spelling of the day, while "did anything accept me" is a property of the
 // proxy.
+//
+// Probe and DefaultProbeIO take a port, not a Record, so they do not check
+// Record.RequiresDataAuth. They need not: DefaultProbeIO's session dials
+// through bd's BDPROXY1 handshake under the root it is given and refuses
+// (ErrNoProxyRoot) without one, so it never opens a plain MySQL session on a
+// BDPROXY1-marked port. The one direct production caller is the proxied
+// guard's cursor re-read, which passes the pinned root.
 func Probe(ctx context.Context, probeIO ProbeIO) ProbeResult {
 	return probeWithBudget(ctx, probeIO, ProbeSessionTimeout)
 }
@@ -706,6 +713,16 @@ func probeIOWithDriverTimeout(root string, port int, database string, driverTime
 	}
 }
 
+// ErrDataAuthRequired reports an endpoint whose record carries bd's
+// control_proto marker (see Record.RequiresDataAuth) but names no proxy root:
+// its data port accepts only bd's BDPROXY1 handshake, which bd's library
+// completes under the secret in that root (beadslib.DialProxyData), so without
+// one ProbeEndpoint declines it without a dial. A plain MySQL session there
+// gets no greeting and is closed unanswered after five seconds; it would cost
+// bd a connection and the caller its whole session budget, and conclude
+// nothing.
+var ErrDataAuthRequired = errors.New("proxyendpoint: proxy data port requires bd's BDPROXY1 handshake")
+
 // ProbeEndpoint probes a validated endpoint's data port for one database.
 //
 // The database is required: the cursors are DATABASE()-scoped, so a probe with
@@ -713,8 +730,26 @@ func probeIOWithDriverTimeout(root string, port int, database string, driverTime
 // ProbeUnknown and ErrNoDatabase instead. gc's own caller cannot reach it — the
 // connection target defaults the name to "beads" — which is precisely why the
 // refusal lives here rather than in a comment.
+//
+// The session dials through bd's BDPROXY1 handshake under ep.Root (see
+// DefaultProbeIO), so a record that requires data auth (beads v1.4.0 and
+// later) is probed like any other. One that names no root is never dialed: the
+// answer is ProbeUnknown with ErrDataAuthRequired, before any IO is built. The
+// refusal lives here, below every caller, so nothing that reaches the data port
+// through this package can open a plain MySQL session on a BDPROXY1 port.
 func ProbeEndpoint(ctx context.Context, ep Endpoint, database string) ProbeResult {
-	return Probe(ctx, DefaultProbeIO(ep.Root, ep.Record.Port, database))
+	return probeEndpointWith(ctx, ep, database, func(port int, database string) ProbeIO {
+		return DefaultProbeIO(ep.Root, port, database)
+	})
+}
+
+// probeEndpointWith is ProbeEndpoint with the IO constructor injected, so a
+// test can prove the data-auth decline happens before any IO is even built.
+func probeEndpointWith(ctx context.Context, ep Endpoint, database string, newIO func(port int, database string) ProbeIO) ProbeResult {
+	if ep.Record.RequiresDataAuth() && strings.TrimSpace(ep.Root) == "" {
+		return ProbeResult{Outcome: ProbeUnknown, Err: ErrDataAuthRequired}
+	}
+	return Probe(ctx, newIO(ep.Record.Port, database))
 }
 
 // readCursors reads both schema cursors over one pinned private connection.

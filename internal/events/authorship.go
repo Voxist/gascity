@@ -288,6 +288,12 @@ var builtinAuthorship = map[string]Authorship{
 	StoreMaintenanceFailed:          AuthorController,
 	StoreDiskWarn:                   AuthorController,
 	StoreDiskCritical:               AuthorController,
+	StoreDegraded:                   AuthorController,
+	StoreRecovered:                  AuthorController,
+	StoreProbeFailed:                AuthorController,
+	BreakerStateChanged:             AuthorController, // the reconciler's capacity breakers (cmd/gc/endpoint_capacity.go)
+	ControllerTickCompleted:         AuthorController,
+	DoctorAlert:                     AuthorController,
 	ProjectIdentityStamped:          AuthorController,
 	StorageBindingConverged:         AuthorController,
 	StorageBindingGenesis:           AuthorController,
@@ -300,16 +306,10 @@ var builtinAuthorship = map[string]Authorship{
 
 	// Fork-declared types. managed_dolt.recover_decision comes from bd_env's
 	// transport-failure retry, in every gc process that runs bd, gc hook and
-	// gc sling included (rule 3). breaker.state_changed is Controller as
-	// upstream decided for its start-capacity valve (cmd/gc
-	// event_authorship.go registers the same class); the fork's bd-runner
-	// breaker emits it too. The rest are recorded by the controller, the
-	// supervisor doctor, order dispatch and gc provider-quota run as a
-	// city-host order (rule 4).
-	BreakerStateChanged:        AuthorController,
+	// gc sling included (rule 3). The rest are recorded by order dispatch and
+	// gc provider-quota run as a city-host order (rule 4). The fork's bd-runner
+	// breaker also emits breaker.state_changed, registered above as Controller.
 	ManagedDoltRecoverDecision: AuthorWorker,
-	ControllerTickCompleted:    AuthorController,
-	DoctorAlert:                AuthorController,
 	OrderGateTimeoutFailOpen:   AuthorController,
 	ProviderQuotaObserved:      AuthorController,
 	ProviderQuotaPollFailed:    AuthorController,

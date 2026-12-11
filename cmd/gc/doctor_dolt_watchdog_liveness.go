@@ -126,16 +126,26 @@ func (c *doltWatchdogLivenessCheck) Run(_ *doctor.CheckContext) *doctor.CheckRes
 			"retry `gc doctor`; a persistent failure may mean this host lacks /proc, sysctl process records, and a usable ps",
 			[]string{err.Error()})
 	}
-	subreaperPID := pidutil.DetectUserSubreaperPID(os.Getpid())
-	if pidutil.IsReparentedOrphan(ppid, subreaperPID) {
+	// A failed detection leaves the empty set, so only init counts as an
+	// adopter, as in the reconciler's orphan sweep.
+	subreapers, detectErr := detectDoltOrphanAdopters()
+	if pidutil.IsReparentedOrphan(ppid, subreapers) {
 		return errorCheck(name,
 			fmt.Sprintf("managed Dolt pid %d has no live scope watchdog (reparented, ppid %d)", state.PID, ppid),
 			"the server is running unsupervised and will not be reaped even after its scope is deleted; "+
 				"restart it under gc's own supervision: `gc dolt stop && gc dolt start` (ga-3bwmf)",
-			[]string{fmt.Sprintf("pid=%d ppid=%d detected_subreaper=%d", state.PID, ppid, subreaperPID)})
+			[]string{fmt.Sprintf("pid=%d ppid=%d detected_subreapers=%s", state.PID, ppid, subreapers)})
+	}
+	if detectErr != nil {
+		return okCheck(name, fmt.Sprintf("managed Dolt pid %d is supervised (parent pid %d); the orphan adopter could not be detected (%v), so only init counted as one", state.PID, ppid, detectErr))
 	}
 	return okCheck(name, fmt.Sprintf("managed Dolt pid %d is supervised (parent pid %d)", state.PID, ppid))
 }
+
+// detectDoltOrphanAdopters returns the processes that would adopt an orphan
+// of this one (pidutil.DetectSubreapers). A package var so a test can stand in
+// a failed detection.
+var detectDoltOrphanAdopters = pidutil.DetectSubreapers
 
 // pidLooksLikeDoltSQLServer reports whether pid's argv still looks like the
 // managed dolt sql-server this check was told about (dolt_start_managed.go

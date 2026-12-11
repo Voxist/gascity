@@ -1,9 +1,12 @@
+//go:build unix
+
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -112,19 +115,18 @@ func spawnOrphanedChild(t *testing.T) int {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ppid, err := pidutil.ParentPIDOf(childPID); err == nil {
-			subreaperPID := pidutil.DetectUserSubreaperPID(os.Getpid())
-			if pidutil.IsReparentedOrphan(ppid, subreaperPID) {
+			subreapers, _ := pidutil.DetectSubreapers()
+			if pidutil.IsReparentedOrphan(ppid, subreapers) {
 				return childPID
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	// This host's reparenting model adopted the child under neither pid 1
-	// nor a detected systemd --user subreaper — some other live process (a
-	// non-systemd session manager, a container init, etc.) — which this
-	// test's own reparented-orphan test cannot reason about either. Skip
-	// rather than fail: it says nothing about the check under test, only
-	// about this host's process topology.
+	// nor a subreaper pidutil.DetectSubreapers found, which this test's own
+	// reparented-orphan test cannot reason about either. Skip rather than
+	// fail: it says nothing about the check under test, only about this
+	// host's process topology.
 	t.Skipf("pid %d was never observed reparented (host subreaper model not recognized by pidutil.IsReparentedOrphan)", childPID)
 	return 0
 }
@@ -163,6 +165,35 @@ func TestDoltWatchdogLivenessCheckPassesForASupervisedServer(t *testing.T) {
 	got := runWatchdogLivenessCheck(t, cityPath)
 	if got.Status != doctor.StatusOK {
 		t.Fatalf("status = %v, want ok (result %+v)", got.Status, got)
+	}
+}
+
+// A failed orphan-adopter detection counts only init as an adopter, as the
+// reconciler's orphan sweep does, so a server whose live parent is not init
+// stays OK; the failure is named in the message rather than dropped.
+func TestDoltWatchdogLivenessCheckCountsOnlyInitWhenAdopterDetectionFails(t *testing.T) {
+	cityPath, layout := installWatchdogLivenessCity(t)
+	prevDetect := detectDoltOrphanAdopters
+	t.Cleanup(func() { detectDoltOrphanAdopters = prevDetect })
+	detectDoltOrphanAdopters = func() (pidutil.Subreapers, error) {
+		return pidutil.Subreapers{}, errors.New("probe child never reported its adopter")
+	}
+	cmd := exec.Command("sleep", "5")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	writeWatchdogLivenessState(t, layout, cmd.Process.Pid, true)
+
+	got := runWatchdogLivenessCheck(t, cityPath)
+	if got.Status != doctor.StatusOK {
+		t.Fatalf("status = %v, want ok (result %+v)", got.Status, got)
+	}
+	if !strings.Contains(got.Message, "probe child never reported its adopter") {
+		t.Fatalf("message = %q, want it to name the detection failure", got.Message)
 	}
 }
 

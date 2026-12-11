@@ -29,9 +29,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # binary packages of one source, so both are named.
 #
 # libzstd1 carries CVE-2026-124851 (fixed in 1.5.7+dfsg-1+deb13u1) and zlib1g
-# carries CVE-2026-85091 (fixed in 1:1.3.dfsg+really1.3.1-1+deb13u1). Each is
-# the only installed binary package of its source, so naming it alone is the
-# whole fix.
+# carries CVE-2026-76844 and CVE-2026-85091 (fixed in
+# 1:1.3.dfsg+really1.3.1-1+deb13u1, trixie-security). Each is the only
+# installed binary package of its source, so naming it alone is the whole fix.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade \
     apt \

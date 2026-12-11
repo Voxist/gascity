@@ -28,6 +28,7 @@ var doctorCityStoreDependentNames = []string{
 	"dangling-blocking-edges",
 	"hold-label-routed-to",
 	"pool-idle-routed-work",
+	"unreachable-routed-work",
 	"v2-demand-migrations",
 	"v2-session-migration",
 	"exec-runtime-identity",
@@ -120,11 +121,11 @@ func TestBuildDoctorChecks_SkipsStoreChecksWhenStoreUnreachable(t *testing.T) {
 	if !strings.Contains(res.Message, "doltlite") {
 		t.Fatalf("preflight message = %q, want doltlite residual note", res.Message)
 	}
-	// The city checks (doctorCityStoreCheckCount: upstream's twenty-five
+	// The city checks (doctorCityStoreCheckCount: upstream's twenty-six
 	// plus the fork's pr-delivery) plus four per active rig (the fork's rig
 	// data-presence included), two rigs active.
-	if !strings.Contains(res.Message, "skipped 34 store checks") {
-		t.Fatalf("preflight message = %q, want skip count 34", res.Message)
+	if !strings.Contains(res.Message, "skipped 35 store checks") {
+		t.Fatalf("preflight message = %q, want skip count 35", res.Message)
 	}
 	if !strings.Contains(res.Message, "2 rigs") {
 		t.Fatalf("preflight message = %q, want rig count 2", res.Message)
