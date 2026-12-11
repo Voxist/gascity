@@ -1578,11 +1578,11 @@
             "type": "string"
           },
           "op_class": {
-            "description": "Operation class, e.g. bd.",
+            "description": "Operation class, e.g. bd or session-start.",
             "type": "string"
           },
           "scope": {
-            "description": "Store scope (canonical scope root path).",
+            "description": "Breaker scope: a store scope root path, or an endpoint key.",
             "type": "string"
           },
           "to": {
@@ -3761,6 +3761,9 @@
             "$ref": "#/components/schemas/StorageRigPayload"
           },
           {
+            "$ref": "#/components/schemas/StoreDegradedPayload"
+          },
+          {
             "$ref": "#/components/schemas/StoreDiskCriticalPayload"
           },
           {
@@ -3771,6 +3774,12 @@
           },
           {
             "$ref": "#/components/schemas/StoreMaintenanceFailedPayload"
+          },
+          {
+            "$ref": "#/components/schemas/StoreProbeFailedPayload"
+          },
+          {
+            "$ref": "#/components/schemas/StoreRecoveredPayload"
           },
           {
             "$ref": "#/components/schemas/SupervisorFSPressureSkippedTickPayload"
@@ -5594,6 +5603,16 @@
       "ListBodySessionResponse": {
         "additionalProperties": false,
         "properties": {
+          "active_work_errors": {
+            "description": "Errors from the active-work lookup that fills each session's active_bead, each naming its rig: the read that failed (timed out, canceled, errored or returned a partial result), the store whose cache was still refreshing its dirty rows when the lookup's time budget ran out, or the store left unread because earlier reads had spent that budget. Every session is still listed; partial and partial_errors report gaps in the list itself. A session whose active bead needed a store read at or after the failure carries none, since that store went unread.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "items": {
             "description": "The list of items.",
             "items": {
@@ -14819,6 +14838,33 @@
         ],
         "type": "object"
       },
+      "StoreDegradedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "description": "Degradation class: transport, backend, or write-rejection.",
+            "type": "string"
+          },
+          "consecutive_fails": {
+            "description": "Consecutive failed probe cycles at the trip.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Human-readable cause from the failing probe.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Canonical scope root path whose store degraded.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "class"
+        ],
+        "type": "object"
+      },
       "StoreDiskCriticalPayload": {
         "additionalProperties": false,
         "properties": {
@@ -14916,6 +14962,45 @@
           "stage",
           "error_msg",
           "duration_s"
+        ],
+        "type": "object"
+      },
+      "StoreProbeFailedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "probe": {
+            "description": "Which probe failed: routed (probe A) or backend (probe B).",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Human-readable cause from the failing probe.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Canonical scope root path of the failing probe.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "probe"
+        ],
+        "type": "object"
+      },
+      "StoreRecoveredPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "description": "Degradation class that recovered, if known.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Canonical scope root path whose store recovered.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope"
         ],
         "type": "object"
       },
@@ -15456,6 +15541,9 @@
             "storage.binding.unconverged": "#/components/schemas/TypedEventStreamEnvelopeStorageBindingUnconverged",
             "storage.rig_import": "#/components/schemas/TypedEventStreamEnvelopeStorageRigImport",
             "storage.rig_residue": "#/components/schemas/TypedEventStreamEnvelopeStorageRigResidue",
+            "store.degraded": "#/components/schemas/TypedEventStreamEnvelopeStoreDegraded",
+            "store.probe_failed": "#/components/schemas/TypedEventStreamEnvelopeStoreProbeFailed",
+            "store.recovered": "#/components/schemas/TypedEventStreamEnvelopeStoreRecovered",
             "supervisor.fs_pressure.skipped_tick": "#/components/schemas/TypedEventStreamEnvelopeSupervisorFsPressureSkippedTick",
             "supervisor.request": "#/components/schemas/TypedEventStreamEnvelopeSupervisorRequest",
             "supervisor.shutdown_requested": "#/components/schemas/TypedEventStreamEnvelopeSupervisorShutdownRequested",
@@ -15843,6 +15931,15 @@
           },
           {
             "$ref": "#/components/schemas/TypedEventStreamEnvelopeStorageRigResidue"
+          },
+          {
+            "$ref": "#/components/schemas/TypedEventStreamEnvelopeStoreDegraded"
+          },
+          {
+            "$ref": "#/components/schemas/TypedEventStreamEnvelopeStoreProbeFailed"
+          },
+          {
+            "$ref": "#/components/schemas/TypedEventStreamEnvelopeStoreRecovered"
           },
           {
             "$ref": "#/components/schemas/TypedEventStreamEnvelopeSupervisorFsPressureSkippedTick"
@@ -17763,6 +17860,9 @@
                 "gc.store.maintenance.failed",
                 "gc.store.disk_warn",
                 "gc.store.disk_critical",
+                "store.degraded",
+                "store.recovered",
+                "store.probe_failed",
                 "breaker.state_changed",
                 "managed_dolt.recover_decision",
                 "controller.tick_completed",
@@ -23102,6 +23202,177 @@
         "title": "TypedEventStreamEnvelope storage.rig_residue",
         "type": "object"
       },
+      "TypedEventStreamEnvelopeStoreDegraded": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/StoreDegradedPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "store.degraded",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload"
+        ],
+        "title": "TypedEventStreamEnvelope store.degraded",
+        "type": "object"
+      },
+      "TypedEventStreamEnvelopeStoreProbeFailed": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/StoreProbeFailedPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "store.probe_failed",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload"
+        ],
+        "title": "TypedEventStreamEnvelope store.probe_failed",
+        "type": "object"
+      },
+      "TypedEventStreamEnvelopeStoreRecovered": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/StoreRecoveredPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "store.recovered",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload"
+        ],
+        "title": "TypedEventStreamEnvelope store.recovered",
+        "type": "object"
+      },
       "TypedEventStreamEnvelopeSupervisorFsPressureSkippedTick": {
         "additionalProperties": false,
         "properties": {
@@ -24084,6 +24355,9 @@
             "storage.binding.unconverged": "#/components/schemas/TypedTaggedEventStreamEnvelopeStorageBindingUnconverged",
             "storage.rig_import": "#/components/schemas/TypedTaggedEventStreamEnvelopeStorageRigImport",
             "storage.rig_residue": "#/components/schemas/TypedTaggedEventStreamEnvelopeStorageRigResidue",
+            "store.degraded": "#/components/schemas/TypedTaggedEventStreamEnvelopeStoreDegraded",
+            "store.probe_failed": "#/components/schemas/TypedTaggedEventStreamEnvelopeStoreProbeFailed",
+            "store.recovered": "#/components/schemas/TypedTaggedEventStreamEnvelopeStoreRecovered",
             "supervisor.fs_pressure.skipped_tick": "#/components/schemas/TypedTaggedEventStreamEnvelopeSupervisorFsPressureSkippedTick",
             "supervisor.request": "#/components/schemas/TypedTaggedEventStreamEnvelopeSupervisorRequest",
             "supervisor.shutdown_requested": "#/components/schemas/TypedTaggedEventStreamEnvelopeSupervisorShutdownRequested",
@@ -24471,6 +24745,15 @@
           },
           {
             "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeStorageRigResidue"
+          },
+          {
+            "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeStoreDegraded"
+          },
+          {
+            "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeStoreProbeFailed"
+          },
+          {
+            "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeStoreRecovered"
           },
           {
             "$ref": "#/components/schemas/TypedTaggedEventStreamEnvelopeSupervisorFsPressureSkippedTick"
@@ -26514,6 +26797,9 @@
                 "gc.store.maintenance.failed",
                 "gc.store.disk_warn",
                 "gc.store.disk_critical",
+                "store.degraded",
+                "store.recovered",
+                "store.probe_failed",
                 "breaker.state_changed",
                 "managed_dolt.recover_decision",
                 "controller.tick_completed",
@@ -32224,6 +32510,189 @@
           "city"
         ],
         "title": "TypedTaggedEventStreamEnvelope storage.rig_residue",
+        "type": "object"
+      },
+      "TypedTaggedEventStreamEnvelopeStoreDegraded": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/StoreDegradedPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "store.degraded",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload",
+          "city"
+        ],
+        "title": "TypedTaggedEventStreamEnvelope store.degraded",
+        "type": "object"
+      },
+      "TypedTaggedEventStreamEnvelopeStoreProbeFailed": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/StoreProbeFailedPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "store.probe_failed",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload",
+          "city"
+        ],
+        "title": "TypedTaggedEventStreamEnvelope store.probe_failed",
+        "type": "object"
+      },
+      "TypedTaggedEventStreamEnvelopeStoreRecovered": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "depends_on_step_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/StoreRecoveredPayload"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "const": "store.recovered",
+            "type": "string"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/WorkflowEventProjection"
+          }
+        },
+        "required": [
+          "seq",
+          "type",
+          "ts",
+          "actor",
+          "payload",
+          "city"
+        ],
+        "title": "TypedTaggedEventStreamEnvelope store.recovered",
         "type": "object"
       },
       "TypedTaggedEventStreamEnvelopeSupervisorFsPressureSkippedTick": {

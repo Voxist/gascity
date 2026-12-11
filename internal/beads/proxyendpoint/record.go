@@ -18,9 +18,10 @@
 // connection whose listener proved it holds that secret.
 //
 // The schema mirrors beads v1.3.0 internal/storage/dbproxy/pidfile/pidfile.go
-// (schema 2). Nothing in gc writes these files, so the risk this package
-// carries is misreading one: a field read wrongly is a field gc would use to
-// dial the wrong process.
+// (schema 2), plus the control_proto marker beads v1.4.0 added to it (see
+// Record.RequiresDataAuth). Nothing in gc writes these files, so the risk this
+// package carries is misreading one: a field read wrongly is a field gc would
+// use to dial the wrong process.
 package proxyendpoint
 
 import (
@@ -56,6 +57,13 @@ const (
 	// ConfigFileName with only listener.port changed, in the same proxy root,
 	// removed when the server stops. config.yaml itself is never rewritten.
 	RuntimeConfigFileName = "proxy-child.runtime-config.yaml"
+	// LaunchConfigFileName is the config bd's proxy launches its Dolt child
+	// from, with --config, from beads v1.4.0 on: a private snapshot of
+	// ConfigFileName that every start attempt runs from, in the same proxy
+	// root (beads internal/storage/dbproxy/server/doltserver.go
+	// LaunchConfigFileName). bd's own upgrade note for #7184 asks tools that
+	// find bd's Dolt by its --config to accept it beside RuntimeConfigFileName.
+	LaunchConfigFileName = "proxy-child.launch-config.yaml"
 	// SidecarFileName is the per-scope client info bd writes under .beads/ when
 	// it initializes a proxied workspace.
 	SidecarFileName = "proxied_server_client_info.json"
@@ -107,7 +115,34 @@ type Record struct {
 	Birth       string `json:"birth,omitempty"`
 	RootID      string `json:"root_id,omitempty"`
 	ControlPort int    `json:"control_port,omitempty"`
+	// ControlProto is the control-listener protocol marker beads v1.4.0
+	// writes (pidfile.ControlProtoIdentMAC, 1); a record an older bd wrote
+	// carries none. See RequiresDataAuth for what gc reads from it.
+	ControlProto int `json:"control_proto,omitempty"`
 }
+
+// RequiresDataAuth reports whether the proxy this record names authenticates
+// every data-port connection with bd's BDPROXY1 handshake, which a plain MySQL
+// client cannot perform.
+//
+// beads v1.4.0 (beads#7885, for #7884) made the proxy read a client-first
+// hello keyed by the owner-only proxy.secret before it dials Dolt or writes a
+// single MySQL byte, and close, unanswered, any connection that sends none
+// within five seconds. The same change introduced the control_proto marker,
+// and bd's own proxy discovery reads a record without it as a pre-upgrade
+// proxy (beads dbproxy/proxy/endpoint.go isPreMACIdentRefusal). So the marker
+// is the record-only answer to "can a plain MySQL client use this data
+// port": a record with no marker names a proxy that serves plain MySQL there,
+// and a record with any marker, including a value this package has not seen,
+// names one that serves only bd.
+//
+// In this fork gc crosses that handshake through the Voxist/beads bridge
+// (beads#8412): DefaultProbeIO dials with beadslib.DialProxyData under the
+// proxy root, and bd's library reads proxy.secret on every dial; this package
+// never does. Without a root there is nothing to dial through, so a caller
+// holding a marked record and no root declines rather than open a plain
+// session that would wait for a greeting that never comes.
+func (r Record) RequiresDataAuth() bool { return r.ControlProto != 0 }
 
 // Sentinel outcomes of reading and validating a record. They are sentinels
 // rather than message text because every caller branches on them: doctor

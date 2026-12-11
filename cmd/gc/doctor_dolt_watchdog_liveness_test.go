@@ -112,19 +112,18 @@ func spawnOrphanedChild(t *testing.T) int {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ppid, err := pidutil.ParentPIDOf(childPID); err == nil {
-			subreaperPID := pidutil.DetectUserSubreaperPID(os.Getpid())
-			if pidutil.IsReparentedOrphan(ppid, subreaperPID) {
+			subreapers, _ := pidutil.DetectSubreapers()
+			if pidutil.IsReparentedOrphan(ppid, subreapers) {
 				return childPID
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	// This host's reparenting model adopted the child under neither pid 1
-	// nor a detected systemd --user subreaper — some other live process (a
-	// non-systemd session manager, a container init, etc.) — which this
-	// test's own reparented-orphan test cannot reason about either. Skip
-	// rather than fail: it says nothing about the check under test, only
-	// about this host's process topology.
+	// nor a subreaper pidutil.DetectSubreapers found, which this test's own
+	// reparented-orphan test cannot reason about either. Skip rather than
+	// fail: it says nothing about the check under test, only about this
+	// host's process topology.
 	t.Skipf("pid %d was never observed reparented (host subreaper model not recognized by pidutil.IsReparentedOrphan)", childPID)
 	return 0
 }

@@ -1,3 +1,5 @@
+//go:build unix
+
 package dolt_test
 
 // Fork-owned tests for `gc dolt sync` on a bd-owned proxied city. They reuse

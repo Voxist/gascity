@@ -3106,8 +3106,9 @@ func isIgnoredPackRuntimePath(path string) bool {
 	// Agent tool state (.omc) and agent scratch space (.scratch) are skipped
 	// at any depth too, because the config watcher (cmd/gc
 	// configWatchIgnoredDirs) ignores them at any depth below a pack root:
-	// churn there must not move the revision without a reload. Only these
-	// two names are matched the same way on both sides. The watcher also
+	// churn there must not move the revision without a reload. The watcher
+	// ignores node_modules and __pycache__ below a root as well, so these four
+	// names are matched the same way on both sides. The watcher also
 	// ignores .gc, .beads and .git at any depth, while this list skips them
 	// only at the top of the pack.
 	for _, part := range parts {

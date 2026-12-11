@@ -22,6 +22,7 @@ import (
 	"github.com/gastownhall/gascity/internal/packman"
 	"github.com/gastownhall/gascity/internal/rig"
 	"github.com/gastownhall/gascity/internal/runtime"
+	"github.com/gastownhall/gascity/internal/suspensionstate"
 	"github.com/spf13/cobra"
 )
 
@@ -838,12 +839,17 @@ func renderRigListFromAPI(cityPath string, cr api.CachedRead[[]api.RigView], jso
 		if view, ok := loaded[rig.Name]; ok {
 			suspended, running = view.Suspended, view.RunningCount > 0
 		}
+		suspendedAt := ""
+		if suspended {
+			suspendedAt = rigListSuspendedAt(suspState, rig.Name)
+		}
 		result.Rigs = append(result.Rigs, RigListItem{
 			Name:                rig.Name,
 			Path:                rig.Path,
 			Prefix:              rig.EffectivePrefix(),
 			DefaultBranch:       rig.EffectiveDefaultBranch(),
 			Suspended:           suspended,
+			SuspendedAt:         suspendedAt,
 			Running:             running,
 			DefaultSlingTarget:  rig.DefaultSlingTarget,
 			DefaultSlingTargets: rig.DefaultSlingTargets,
@@ -858,6 +864,16 @@ func renderRigListFromAPI(cityPath string, cr api.CachedRead[[]api.RigView], jso
 	}
 	renderRigListText(loadedCityName(cfg, cityPath), result, stdout)
 	return 0
+}
+
+// rigListSuspendedAt formats the instant an explicitly suspended rig was
+// suspended as RFC3339Nano UTC, or "" when the rig has no explicit suspend.
+func rigListSuspendedAt(st suspensionstate.State, name string) string {
+	at, ok := suspensionstate.RigSuspendedAt(st, name)
+	if !ok {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 // renderRigListJSON finalizes the summary counts and writes result as one JSON
@@ -937,11 +953,15 @@ type RigListItem struct {
 	// Path is the absolute filesystem path to the rig directory, resolved from
 	// city.toml by resolveRigPaths. Always absolute in output, regardless of
 	// the relative form stored in city.toml.
-	Path                string   `json:"path"`
-	Prefix              string   `json:"prefix"`
-	DefaultBranch       string   `json:"default_branch,omitempty"`
-	HQ                  bool     `json:"hq"`
-	Suspended           bool     `json:"suspended"`
+	Path          string `json:"path"`
+	Prefix        string `json:"prefix"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+	HQ            bool   `json:"hq"`
+	Suspended     bool   `json:"suspended"`
+	// SuspendedAt is the UTC instant an explicitly suspended rig was
+	// suspended (RFC3339, with fractional seconds). Empty when the rig is not explicitly suspended,
+	// including a rig that is cold only via suspended_on_start.
+	SuspendedAt         string   `json:"suspended_at,omitempty"`
 	Running             bool     `json:"running"`
 	DefaultSlingTarget  string   `json:"default_sling_target,omitempty"`
 	DefaultSlingTargets []string `json:"default_sling_targets,omitempty"`
@@ -1054,12 +1074,14 @@ func doRigList(fs fsys.FS, cityPath string, jsonOutput bool, stdout, stderr io.W
 			running = rigHasRunningAgent(cfg, cfg.Rigs[i].Name, sp)
 		}
 		federation, namespace := rigListFederation(&cfg.Rigs[i])
+		suspendedAt := rigListSuspendedAt(suspState, cfg.Rigs[i].Name)
 		result.Rigs = append(result.Rigs, RigListItem{
 			Name:                cfg.Rigs[i].Name,
 			Path:                cfg.Rigs[i].Path,
 			Prefix:              cfg.Rigs[i].EffectivePrefix(),
 			DefaultBranch:       cfg.Rigs[i].EffectiveDefaultBranch(),
 			Suspended:           suspNames[cfg.Rigs[i].Name],
+			SuspendedAt:         suspendedAt,
 			Running:             running,
 			DefaultSlingTarget:  cfg.Rigs[i].DefaultSlingTarget,
 			DefaultSlingTargets: cfg.Rigs[i].DefaultSlingTargets,

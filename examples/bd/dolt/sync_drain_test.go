@@ -1,3 +1,5 @@
+//go:build unix
+
 package dolt_test
 
 // Delivery-window drain mode (vp-p8tze / ADR-0064 D1 step 2, D3, AC2, AC4).
