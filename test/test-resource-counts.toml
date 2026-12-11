@@ -815,7 +815,7 @@ calls = 1
 [[count]]
 path = "cmd/gc/doctor_dolt_watchdog_liveness_test.go"
 resource = "subprocess"
-calls = 3
+calls = 4
 
 [[count]]
 path = "cmd/gc/dolt_data_dir_lock_linux_test.go"

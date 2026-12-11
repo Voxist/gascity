@@ -46,7 +46,7 @@ func TestOrderDispatcherLeavesRefusedExecOrdersUnscheduled(t *testing.T) {
 		{Name: "beads-health", Trigger: "cooldown", Interval: "30s", Exec: "gc beads health --quiet"},
 	}
 	var stderr bytes.Buffer
-	d := buildOrderDispatcherFromOrderSet(nil, t.TempDir(), &config.City{}, set, events.Discard, &stderr)
+	d := buildOrderDispatcherFromOrderSet(nil, t.TempDir(), &config.City{}, set, events.Discard, &stderr, "")
 	md, ok := d.(*memoryOrderDispatcher)
 	if !ok {
 		t.Fatalf("dispatcher = %T, want *memoryOrderDispatcher; stderr: %s", d, stderr.String())

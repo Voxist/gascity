@@ -742,7 +742,15 @@ func stopCityWithoutControllerForStop(cityPath string, cfg *config.City, force b
 	// would kill it under its starter) and in desired (so the orphan sweep
 	// does not stop it either).
 	inFlight, creatingLeft := stopInterruptedStartsForStop(cityPath, sessionFrontDoor(sessStore), sp, unreachable, stdout, stderr)
-	if storeDropped != nil {
+	switch {
+	case storeDropped != nil && implicitRecoveryMigrationFrozen(cityPath):
+		// The gate refuses every read of a frozen city, so the first read's
+		// refusal was the freeze. As in stopInterruptedStartsForStop's freeze
+		// branch, a store the freeze keeps closed cannot carry a start
+		// mid-create through it: warn, and leave the stop confirmed, which the
+		// schema-window stop sequence relies on (ga-s69mk.2).
+		fmt.Fprintf(stderr, "gc stop: warning: did not check for sessions left creating by an interrupted start: %v\n", storeDropped) //nolint:errcheck // best-effort stderr
+	case storeDropped != nil:
 		// As with a failed listing in stopInterruptedStartsForStop, which a
 		// dropped (unbacked) store never reaches.
 		fmt.Fprintf(stderr, "gc stop: could not check for sessions left creating by an interrupted start, so they may still be running: %v\n", storeDropped) //nolint:errcheck // best-effort stderr

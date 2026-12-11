@@ -11,11 +11,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/gastownhall/gascity/internal/session"
 )
@@ -313,29 +310,10 @@ func TestManagedDoltScopeWatchdogReportsStartIdentity(t *testing.T) {
 	// exits. The watchdog must lead a NEW session with no controlling
 	// terminal, with its server inside that session, so tearing down the
 	// caller's session cannot signal either.
-	callerSID, err := unix.Getsid(0)
-	if err != nil {
-		t.Fatalf("getsid(self): %v", err)
-	}
-	watchdogSID, err := unix.Getsid(watchdogPID)
-	if err != nil {
-		t.Fatalf("getsid(watchdog %d): %v", watchdogPID, err)
-	}
-	if watchdogSID == callerSID {
-		t.Fatalf("watchdog pid %d is in the caller's session %d; tearing that session down "+
-			"would signal it and kill the managed server (ga-fjr5f)", watchdogPID, callerSID)
-	}
-	if watchdogSID != watchdogPID {
-		t.Fatalf("watchdog pid %d is in session %d, want it to lead its own session", watchdogPID, watchdogSID)
-	}
-	if doltSID, err := unix.Getsid(doltPID); err != nil || doltSID != watchdogSID {
-		t.Fatalf("dolt pid %d session = %d (err %v), want the watchdog's session %d", doltPID, doltSID, err, watchdogSID)
-	}
+	assertManagedDoltWatchdogLeadsOwnSession(t, watchdogPID, doltPID)
 
 	// Its log must say where it runs, at start and again when signaled.
-	if err := syscall.Kill(watchdogPID, syscall.SIGTERM); err != nil {
-		t.Fatalf("signal watchdog: %v", err)
-	}
+	signalManagedDoltWatchdogTerm(t, watchdogPID)
 	// The watchdog leads its own process group, so the group emptying is its
 	// exit; it logs the signal before it terminates the server.
 	if err := waitForProcessGroupExit(watchdogPID, 15*time.Second); err != nil {

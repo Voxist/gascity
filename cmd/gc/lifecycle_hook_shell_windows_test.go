@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/gastownhall/gascity/internal/execenv"
 	"github.com/gastownhall/gascity/internal/genshell/genshelltest"
@@ -25,5 +26,5 @@ func shellLifecycleHookForTest(command, dir string, env []string) (string, error
 	defer cancel()
 	var stderr bytes.Buffer
 	out, err := generated(ctx, dir, execenv.WithUsageMetricsDisabled(workQueryEnvForDir(env, dir)), &stderr)
-	return workQueryResult(ctx, command, out, &stderr, err)
+	return workQueryResultDiag(ctx, command, out, &stderr, err, io.Discard)
 }

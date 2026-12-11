@@ -43,9 +43,16 @@ var fakeHerdrStateDir string
 //     only accepts and closes: serverAlive dials it, and nothing else in the
 //     suite talks to it.
 func TestMain(m *testing.M) {
-	if goruntime.GOOS == "windows" {
-		fmt.Fprintln(os.Stderr, "herdr tests: the fake herdr CLI is a POSIX shell script")
-		os.Exit(1)
+	if !conformanceFakeSupported() {
+		// The fake herdr CLI is a POSIX shell script and the conformance
+		// server socket a unix one, so neither is installed here:
+		// TestHerdrConformance skips (requireConformanceFake), the live tier
+		// still finds a real herdr, and every other test runs as it would
+		// with no TestMain.
+		if path, err := exec.LookPath("herdr"); err == nil {
+			realHerdrPath = path
+		}
+		os.Exit(m.Run())
 	}
 	root, err := os.MkdirTemp("/tmp", "hdr")
 	if err != nil {
@@ -77,6 +84,21 @@ func TestMain(m *testing.M) {
 	_ = ln.Close()
 	_ = os.RemoveAll(root)
 	os.Exit(code)
+}
+
+// conformanceFakeSupported reports whether TestMain can install the
+// conformance fake: a POSIX shell script on PATH and a bound unix socket.
+func conformanceFakeSupported() bool {
+	return goruntime.GOOS != "windows"
+}
+
+// requireConformanceFake skips a test that needs the conformance fake where
+// TestMain does not install it.
+func requireConformanceFake(t *testing.T) {
+	t.Helper()
+	if !conformanceFakeSupported() {
+		t.Skip("the conformance fake herdr CLI is a POSIX shell script")
+	}
 }
 
 // installFakeHerdrCLI sets the process up for the conformance fake under root:

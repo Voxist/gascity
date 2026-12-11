@@ -80,6 +80,7 @@ func TestManagedDoltStopCallSiteTripwire(t *testing.T) {
 		"cmd_dolt_state.go":                      2,  // `gc dolt-state stop-managed` / `recover-managed`: explicit, run by the provider script
 		"cmd_stop.go":                            2,  // `gc stop`: explicit city shutdown; retireBeadStoreForStop is the one store stop for both the controller-acknowledged and the no-controller paths
 		"cmd_supervisor.go":                      3,  // the supervisor stopping a city, or cleaning up a failed start
+		"city_store_quiesce_windows.go":          1,  // Windows only: stopBeadsProviderAfterQuiesceDrain, the supervisor's deferred bead store stop once a stopping city's store work drains (upstream #9592); reached only from cmd_supervisor.go's city stop
 		"dolt_delivery_window.go":                2,  // the controller's own start-up delivery window
 		"dolt_recover_gate.go":                   1,  // managedDoltRecoverRunner's own provider-op call: the ONE remaining primitive call site for recovery, reachable only via runGuardedManagedDoltRecover's liveness check and cooldown (ga-amol9's #212 choke point, landed here by merge)
 		"dolt_recover_managed.go":                2,  // recoverManagedDoltProcess's stop step and its failed-recovery cleanup, reached only through the gated paths above
