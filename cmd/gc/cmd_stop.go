@@ -643,10 +643,18 @@ func stopCityWithoutControllerForStop(cityPath string, cfg *config.City, force b
 	// read it (recorded sessions, starts left creating) are reported unread
 	// below, as they are when they fail on their own. Nor may the session
 	// provider read it again (sessionProviderForStop).
+	//
+	// storeFrozen records that the refusal was the MIGRATION-FREEZE gate's
+	// denial (isMigrationFreezeDenial), not a freeze marker merely present:
+	// with the managed Dolt up, a frozen city's reads still reach it and can
+	// fail for any other reason.
 	var storeDropped error
-	if !markCityStopSessionSleepReason(sessionFrontDoor(sessStore), stderr) {
+	storeFrozen := false
+	// markCityStopSessionSleepReason's marks, keeping the listing's error.
+	if listErr := markSessionsCityStopListing(sessionFrontDoor(sessStore), nil, "gc stop", stderr); listErr != nil {
 		fmt.Fprintln(stderr, "gc stop: bead store unavailable, stopping sessions without bead bookkeeping (session sleep reasons are not recorded)") //nolint:errcheck // best-effort warning
 		storeDropped = errBeadStoreDroppedForStop
+		storeFrozen = isMigrationFreezeDenial(listErr)
 		sessStore = nil
 	}
 
@@ -743,12 +751,13 @@ func stopCityWithoutControllerForStop(cityPath string, cfg *config.City, force b
 	// does not stop it either).
 	inFlight, creatingLeft := stopInterruptedStartsForStop(cityPath, sessionFrontDoor(sessStore), sp, unreachable, stdout, stderr)
 	switch {
-	case storeDropped != nil && implicitRecoveryMigrationFrozen(cityPath):
-		// The gate refuses every read of a frozen city, so the first read's
-		// refusal was the freeze. As in stopInterruptedStartsForStop's freeze
-		// branch, a store the freeze keeps closed cannot carry a start
-		// mid-create through it: warn, and leave the stop confirmed, which the
-		// schema-window stop sequence relies on (ga-s69mk.2).
+	case storeDropped != nil && storeFrozen:
+		// The first read's refusal was the freeze denial. As in
+		// stopInterruptedStartsForStop's freeze branch, a store the freeze
+		// keeps closed cannot carry a start mid-create through it: warn, and
+		// leave the stop confirmed, which the schema-window stop sequence
+		// relies on (ga-s69mk.2). Any other refusal, frozen city or not,
+		// leaves it unconfirmed below.
 		fmt.Fprintf(stderr, "gc stop: warning: did not check for sessions left creating by an interrupted start: %v\n", storeDropped) //nolint:errcheck // best-effort stderr
 	case storeDropped != nil:
 		// As with a failed listing in stopInterruptedStartsForStop, which a
@@ -1152,8 +1161,15 @@ var errBeadStoreDroppedForStop = errors.New("the bead store refused the stop's f
 // warning lines. It reports whether the store answered the session listing
 // (true when there was nothing to list).
 func markSessionsCityStop(sessFront *session.Store, names map[string]bool, logPrefix string, stderr io.Writer) bool {
+	return markSessionsCityStopListing(sessFront, names, logPrefix, stderr) == nil
+}
+
+// markSessionsCityStopListing is markSessionsCityStop returning the session
+// listing's error instead of whether the store answered it, for gc stop,
+// which must tell the MIGRATION-FREEZE denial from other refusals.
+func markSessionsCityStopListing(sessFront *session.Store, names map[string]bool, logPrefix string, stderr io.Writer) error {
 	if !sessFront.Backed() || names != nil && len(names) == 0 {
-		return true
+		return nil
 	}
 	// The label-only, closed-excluded lister reads each row's classifier through
 	// the typed twin (sessionMetadataStateInfo) and the Info.SleepReason mirror.
@@ -1164,7 +1180,7 @@ func markSessionsCityStop(sessFront *session.Store, names map[string]bool, logPr
 	sessions, err := sessFront.ListLabeledSessionInfosUnfiltered()
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: marking sessions: %v\n", logPrefix, err) //nolint:errcheck // best-effort warning
-		return false
+		return err
 	}
 	for _, info := range sessions {
 		if !session.IsSessionBeadOrRepairableInfo(info) || sessionMetadataStateInfo(info) != "active" || names != nil && !names[strings.TrimSpace(info.SessionName)] {
@@ -1177,7 +1193,7 @@ func markSessionsCityStop(sessFront *session.Store, names map[string]bool, logPr
 			fmt.Fprintf(stderr, "%s: marking session %s: %v\n", logPrefix, info.ID, err) //nolint:errcheck // best-effort warning
 		}
 	}
-	return true
+	return nil
 }
 
 func stopCityManagedBeadsProviderAfterSuccessfulStop(cityPath string, stderr io.Writer) bool {

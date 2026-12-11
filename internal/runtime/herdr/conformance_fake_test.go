@@ -191,6 +191,7 @@ exit 0
 // reaches the pane again, and a Stop that left the pane open would still pass
 // the contract. The fake's close marker shows whether the pane was closed.
 func TestHerdrStopClosesTheSessionPane(t *testing.T) {
+	requireConformanceFake(t)
 	p := New(conformanceHerdrSession, t.TempDir(), t.TempDir(), 0, 0)
 	const name = "stop-closes-pane"
 	if err := p.Start(context.Background(), name, runtime.Config{WorkDir: t.TempDir()}); err != nil {
