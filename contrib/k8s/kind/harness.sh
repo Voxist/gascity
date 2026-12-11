@@ -268,15 +268,19 @@ need_tool() { # name url sha256
 # records the hash of what it installed (trust on first install, with the
 # installer's own archive check as the root of trust). A tool already present is
 # kept only while that record verifies; anything else is replaced, never trusted.
-pinned_tool() { # name installer-script version
-  local name=$1 script=$2 version=$3 var
+pinned_tool() { # name installer-script version [time-limit]
+  local name=$1 script=$2 version=$3 limit=${4:-$T_INSTALL} var
   if [ -x "$BIN/$name" ] && [ -s "$BIN/$name.sha256" ] && ( cd "$BIN" && sha256sum -c --status "$name.sha256" ) >/dev/null 2>&1; then
     return
   fi
   [ ! -e "$BIN/$name" ] || log "$name under $BIN has no checksum record that verifies; reinstalling it"
   rm -f "$BIN/$name" "$BIN/$name.sha256"
   var="$(printf '%s' "$name" | tr 'a-z' 'A-Z')_INSTALL_BIN_DIR"
-  ( cd "$GASCITY_SRC" && export "$var=$BIN" && bounded "$T_INSTALL" ".github/scripts/$script" "$version" ) >"$LOGS/install-$name.log" 2>&1 \
+  # set -a: deps.env must reach the installer's environment, not just this
+  # shell. install-bd-archive.sh reads BD_SOURCE_REF and BD_REPO from it and
+  # builds bd from that commit when deps.env pins one instead of a published
+  # release.
+  ( cd "$GASCITY_SRC" && set -a && . ./deps.env && set +a && export "$var=$BIN" && bounded "$limit" ".github/scripts/$script" "$version" ) >"$LOGS/install-$name.log" 2>&1 \
     || { cat "$LOGS/install-$name.log" >&2; die "installing $name"; }
   [ -x "$BIN/$name" ] || die "$name is not installed under $BIN"
   ( cd "$BIN" && sha256sum "$name" > "$name.sha256" ) || die "cannot record the checksum of $name"
@@ -292,10 +296,13 @@ tools() {
   # repo's own CI installers (checksum-pinned) so the run does not depend on
   # whatever happens to be on the caller's PATH. A bd or dolt already under
   # $BIN is reused only when the hash recorded at its install still verifies.
-  local bd_version dolt_version
-  read -r bd_version dolt_version < <(cd "$GASCITY_SRC" && . ./deps.env && printf '%s %s\n' "$BD_VERSION" "$DOLT_VERSION") \
+  local bd_version dolt_version bd_source_ref bd_limit=$T_INSTALL
+  read -r bd_version dolt_version bd_source_ref < <(cd "$GASCITY_SRC" && . ./deps.env && printf '%s %s %s\n' "$BD_VERSION" "$DOLT_VERSION" "${BD_SOURCE_REF:-}") \
     || die "cannot read the bd and dolt versions from $GASCITY_SRC/deps.env"
-  pinned_tool bd install-bd-archive.sh "$bd_version"
+  # A pinned source commit is built (a CGO build of bd), which takes minutes
+  # where an archive download takes seconds.
+  [ -z "$bd_source_ref" ] || bd_limit=$T_BUILD
+  pinned_tool bd install-bd-archive.sh "$bd_version" "$bd_limit"
   pinned_tool dolt install-dolt-archive.sh "$dolt_version"
   record_version kind "$(kind version 2>/dev/null | head -1 || true)"
   record_version kubectl "$(kubectl version --client 2>/dev/null | head -1 || true)"

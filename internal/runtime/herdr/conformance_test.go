@@ -16,7 +16,6 @@ import (
 // shares one herdr session per city; the per-session name passed to Start is
 // what places each session in its own workspace and tab.
 func TestHerdrConformance(t *testing.T) {
-	requireConformanceFake(t)
 	var counter int64
 
 	runtimetest.RunProviderTests(t, func(t *testing.T) (runtime.Provider, runtime.Config, string) {
