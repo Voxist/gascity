@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -162,6 +163,35 @@ func TestDoltWatchdogLivenessCheckPassesForASupervisedServer(t *testing.T) {
 	got := runWatchdogLivenessCheck(t, cityPath)
 	if got.Status != doctor.StatusOK {
 		t.Fatalf("status = %v, want ok (result %+v)", got.Status, got)
+	}
+}
+
+// A failed orphan-adopter detection counts only init as an adopter, as the
+// reconciler's orphan sweep does, so a server whose live parent is not init
+// stays OK; the failure is named in the message rather than dropped.
+func TestDoltWatchdogLivenessCheckCountsOnlyInitWhenAdopterDetectionFails(t *testing.T) {
+	cityPath, layout := installWatchdogLivenessCity(t)
+	prevDetect := detectDoltOrphanAdopters
+	t.Cleanup(func() { detectDoltOrphanAdopters = prevDetect })
+	detectDoltOrphanAdopters = func() (pidutil.Subreapers, error) {
+		return pidutil.Subreapers{}, errors.New("probe child never reported its adopter")
+	}
+	cmd := exec.Command("sleep", "5")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	writeWatchdogLivenessState(t, layout, cmd.Process.Pid, true)
+
+	got := runWatchdogLivenessCheck(t, cityPath)
+	if got.Status != doctor.StatusOK {
+		t.Fatalf("status = %v, want ok (result %+v)", got.Status, got)
+	}
+	if !strings.Contains(got.Message, "probe child never reported its adopter") {
+		t.Fatalf("message = %q, want it to name the detection failure", got.Message)
 	}
 }
 

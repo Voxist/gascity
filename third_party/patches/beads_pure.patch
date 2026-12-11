@@ -11,8 +11,8 @@
  go_library(
      name = "beads",
      srcs = [
-@@ -18,11 +23,13 @@
-         "//internal/storage/backends",
+@@ -20,11 +25,13 @@
+         "//internal/storage/dbproxy/proxy",
          "//internal/storage/dolt",
          "//internal/storage/domain",
 -        "//internal/storage/embeddeddolt",

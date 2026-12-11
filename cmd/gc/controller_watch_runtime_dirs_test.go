@@ -15,19 +15,15 @@ import (
 // recursive config-watch walk skips the ecosystem/runtime directories every
 // other pack-tree walk in this repo already skips.
 //
-// addPath's recursive WalkDir filters directories through
-// shouldIgnoreConfigWatchEvent, which excludes only .gc and .beads. A
-// recursive WatchTarget — a local-git-repo import, or a rig whose import
-// source is the repo root — therefore registers a watch on every directory
-// under .git/, node_modules/ and __pycache__/, and every write inside them
-// (a commit, a fetch, an index.lock) reaches the event loop, marks the
-// config dirty, and drives a full config reload plus a watcher restart.
-//
-// isIgnoredPackRuntimePath (internal/config/pack.go) skips .beads, .cache,
-// .gc, .git, state, tmp, and node_modules/__pycache__ at any depth; the
-// lint walk in cmd/gc/cmd_lint.go skips .git, .gc, .beads, node_modules.
-// The watch walk is the one that does not, so the exclusion added for
-// gastownhall/gascity#2954 (pack content hashing, #3063) never reached it.
+// A recursive WatchTarget (a local-git-repo import, or a rig whose import
+// source is the repo root) would otherwise register a watch on every
+// directory under .git/, node_modules/ and __pycache__/, and every write
+// inside them (a commit, a fetch, an index.lock) would reach the event loop,
+// mark the config dirty, and drive a full config reload plus a watcher
+// restart. shouldIgnoreConfigWatchEvent ignores .gc and .beads at any depth
+// and configWatchIgnoredDirs below a watch root. isIgnoredPackRuntimePath
+// (internal/config/pack.go) and the lint walk in cmd/gc/cmd_lint.go also skip
+// most of these directories.
 func TestWatchConfigDirs_RecursiveRootIgnoresRuntimeDirs(t *testing.T) {
 	root := t.TempDir()
 	packFile := filepath.Join(root, "pack.toml")

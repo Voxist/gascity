@@ -38,6 +38,15 @@ When working here, assume three codebases matter:
   and commits often already contain the fix.
 - Treat archived plans and audits as evidence, not gospel. Confirm against
   current code and current upstream before porting.
+- `bazel.yml`'s `rbe` and `gate` jobs carry a fork guard
+  (`github.repository == 'gastownhall/gascity'`), so they skip on the fork,
+  and GitHub reports a skipped job's checks as passing. Upstream's
+  `TestPRRequiredCheckProducersCannotBeSkipped` accepts exactly those two
+  guards (`isForkGuardIf` in `scripts/ci_pr_required_checks_test.go`). That is
+  safe only while the fork's `main-protected` ruleset requires no check that
+  `bazel.yml` produces: such a check would pass on every fork pull request
+  without running. The checks it requires come from `fork-verify.yml`,
+  `ci.yml`, CodeQL (`Analyze (*)`) and `secret-scan`.
 
 ### Feature archaeology workflow
 
