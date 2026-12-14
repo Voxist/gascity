@@ -17,7 +17,7 @@
 # Local build-layer image produced by Dockerfile.base, not a registry pull.
 ARG BASE_IMAGE=gc-agent-base:latest
 
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS bd-builder
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS bd-builder
 
 # FORK-FIRST BRIDGE (supersedes the ADR-0026 C5 upstream bridge; ga-zzcjs) —
 # keep in lockstep with deps.env. BD_VERSION is the version string the pinned
@@ -38,24 +38,24 @@ ARG BD_BRANCH=HEAD
 # 1.83.2, not 1.83.1: CVE-2026-84445 (HIGH) covers <=1.83.1. The pinned
 # source declares 1.83.2, so this is a match, not an override.
 ARG GRPC_VERSION=1.83.2
-# x/text 0.43.0: the x/net 0.62.0 floor below requires it, and pinning BELOW
+# x/text 0.44.0: the x/net 0.64.0 floor below requires it, and pinning BELOW
 # what the module graph then selects is a silent downgrade (ga-0emb8). Every
 # override here must be >= what the pinned source resolves.
-ARG XTEXT_VERSION=0.43.0
+ARG XTEXT_VERSION=0.44.0
 # The pinned beads source declares x/crypto 0.58.0 and x/mod 0.41.0, which
 # clear CVE-2026-56854 (CRITICAL, fixed 0.55.0) and CVE-2026-56864 (HIGH,
 # fixed 0.40.0). The image scan gates HIGH+CRITICAL with --exit-code 1.
-# x/net 0.62.0 (GO-2026-6860 / GO-2026-6866) requires x/crypto 0.58.0, and
-# x/text 0.43.0 requires x/mod 0.41.0, so both sit at those resolved
+# x/net 0.64.0 (GO-2026-7051 / GO-2026-7052) requires x/crypto 0.60.0, and
+# x/text 0.44.0 requires x/mod 0.42.0, so both sit at those resolved
 # versions; holding either lower would silently downgrade it (ga-0emb8), and
 # the exact `go version -m` checks below would fail the build.
-ARG XCRYPTO_VERSION=0.58.0
-ARG XMOD_VERSION=0.41.0
+ARG XCRYPTO_VERSION=0.60.0
+ARG XMOD_VERSION=0.42.0
 # bd embeds dolt as a library, so it reaches github.com/apache/thrift through
 # the parquet writer. thrift <0.24.0 carries CVE-2026-43871 (HIGH,
 # TCompactProtocol varint byte-count DoS); the pinned source resolves 0.24.0.
 ARG THRIFT_VERSION=0.24.0
-ARG XNET_VERSION=0.62.0
+ARG XNET_VERSION=0.64.0
 ARG JOSE_VERSION=4.1.6
 # klauspost/compress 1.20.2 fixes GO-2026-6865 (panic on two-block frames,
 # <1.20.2) and requires no other module, so its `go get` cannot move any of
@@ -74,9 +74,11 @@ ARG COMPRESS_VERSION=1.20.2
 # below what the graph selects fails its exact `go version -m` assertion). At
 # BD_SOURCE_REF 296b01a30 (v1.96.1) the source resolves grpc 1.83.2, x/text
 # 0.43.0, x/crypto 0.58.0, x/mod 0.41.0, thrift 0.24.0, x/net 0.62.0 and
-# go-jose/v4 4.1.6 and klauspost/compress 1.20.2 on its own (all held at
-# parity; v1.96.0's source still had compress 1.18.7, which COMPRESS_VERSION
-# lifted). Keep each `go get` and its trailing
+# go-jose/v4 4.1.6 and klauspost/compress 1.20.2 on its own (v1.96.0's source
+# still had compress 1.18.7, which COMPRESS_VERSION lifted). XNET_VERSION lifts
+# x/net to 0.64.0 (GO-2026-7051 / GO-2026-7052), which raises x/text, x/crypto
+# and x/mod to 0.44.0, 0.60.0 and 0.42.0; the rest are held at parity. Keep each
+# `go get` and its trailing
 # `go version -m` check: together they fail the build if a later source bump
 # regresses one of them instead of silently shipping it. Raise them with the
 # upstream requirement -- never leave one behind, or the `go get` downgrades
