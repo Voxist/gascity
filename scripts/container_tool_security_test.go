@@ -20,7 +20,7 @@ func TestContainerCLIToolsRebuildWithPatchedGRPC(t *testing.T) {
 		// Floor for the gh and dolt builds; see Dockerfile.base. x/text and
 		// x/crypto are asserted against go.mod below, as upstream's
 		// TestRebuiltToolsForcePatchedXModules does.
-		xmodVersion               = "0.41.0"
+		xmodVersion               = "0.42.0"
 		thriftVersion             = "0.24.0"
 		ghSourceSHA256            = "a0c18c98c73f7333f73e19b3a0bf5bd18673f3dc226193ab6478b3ea1ea18f03"
 		doltSourceSHA256          = "8bd82ec8f9693d5e69d79fb26e361438859e4af96c48f99a40f324c0f2fc6d92"
@@ -116,16 +116,17 @@ func TestAgentImageRebuildsBDAndGCWithPatchedGRPC(t *testing.T) {
 		grpcVersion    = "1.83.2"
 		// Floors, not exact pins: each must be >= what the pinned source
 		// resolves, because pinning BELOW that is a silent downgrade
-		// (ga-0emb8). The x/net 0.62.0 floor (CVE-2026-78669 at 0.60.0,
-		// GO-2026-6860 / GO-2026-6866 at 0.62.0) requires x/crypto 0.58.0 and
-		// x/text 0.43.0, and x/text 0.43.0 requires x/mod 0.41.0, so all three
+		// (ga-0emb8). The x/net 0.64.0 floor (CVE-2026-78669 at 0.60.0,
+		// GO-2026-6860 / GO-2026-6866 at 0.62.0, GO-2026-7051 / GO-2026-7052 at
+		// 0.64.0) requires x/crypto 0.60.0 and x/text 0.44.0, and x/text 0.44.0
+		// requires x/mod 0.42.0, so all three
 		// sit at those resolved versions in bd's, gh's and dolt's module
 		// graphs alike. x/crypto 0.56.0 was already needed for CVE-2026-78662
 		// and CVE-2026-56855 (SSH channel-deadlock DoS), and x/mod 0.40.0 for
 		// CVE-2026-56864 and CVE-2026-56865 (sumdb).
-		xtextVersion   = "0.43.0"
-		xcryptoVersion = "0.58.0"
-		xmodVersion    = "0.41.0"
+		xtextVersion   = "0.44.0"
+		xcryptoVersion = "0.60.0"
+		xmodVersion    = "0.42.0"
 		// CVE-2026-43871 (HIGH, TCompactProtocol varint byte-count DoS, fixed
 		// 0.24.0). bd embeds dolt as a library and reaches thrift through the
 		// parquet writer; the pinned source (v1.96.1) resolves 0.24.0 on its
@@ -1296,7 +1297,7 @@ func TestTrivyIgnoreRejectsPathPatternAndUnscopedWaivers(t *testing.T) {
 
 // TestTrivyIgnoreDropsStdlibWaiversForRebuiltTools enforces that the rebuilt-from-
 // source tools (bd, dolt, gh) carry no waiver at all. They are rebuilt with the Go
-// 1.27.4 toolchain, which fixes every stdlib CVE listed, and Dockerfile.base forces
+// 1.27.5 toolchain, which fixes every stdlib CVE listed, and Dockerfile.base forces
 // x/crypto, x/net, x/text and thrift forward in the gh and Dolt builds the same way
 // it forces grpc, so a waiver on those paths would let the scan gate mask a regressed
 // rebuild instead of proving the fix holds. The surviving reviewed waivers are the
@@ -1367,7 +1368,7 @@ func TestTrivyIgnoreDropsStdlibWaiversForRebuiltTools(t *testing.T) {
 	for _, v := range doc.Vulnerabilities {
 		for _, p := range v.Paths {
 			if stdlibCVEs[v.ID] && rebuiltPaths[p] {
-				t.Errorf("%s still waives rebuilt tool %q for a Go-stdlib CVE the 1.27.4 rebuild clears; drop the path so the scan proves the fix stays effective", v.ID, p)
+				t.Errorf("%s still waives rebuilt tool %q for a Go-stdlib CVE the 1.27.5 rebuild clears; drop the path so the scan proves the fix stays effective", v.ID, p)
 			}
 			if allowedPaths, ok := reviewedWaivers[v.ID]; ok && allowedPaths[p] {
 				if foundReviewed[v.ID] == nil {
