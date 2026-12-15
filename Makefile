@@ -883,12 +883,35 @@ test-herdr-live:
 # only (its purity_test enforces that), so a darwin run adds no platform
 # coverage; its full run stays on Linux, in fork-verify's
 # test-cover-noncmdgc-shard on the fork and in Bazel's unit lane upstream.
+# It also excludes examples/bd/dolt and internal/api (vp-9iihu), the two
+# real-dolt/bd-subprocess packages. Both sit ON the sweep's -timeout 15m
+# per-package ceiling under -p=4 on the 3-vCPU hosted runners: in the
+# 2026-12-07 green run (47822261564) dolt passed 14m45s after the test phase
+# began -- seconds of headroom -- and on three unrelated branches that day
+# the watchdog killed it at exactly 15m0s (a215ced1 11:03Z, vp-gg023 03:48Z,
+# PR #336 14:39Z, mid-TestCompactScript journeys); internal/api crossed the
+# same ceiling on 5 Dec (47472743658) and flaked its own 1s latency budget
+# under the same starvation on 7 Dec. Everything else clears 15m with room
+# (same green run: test/* done by 13:15:27Z, runtimecontract 13:19:35Z,
+# scripts 13:21:42Z). Both therefore run after the sweep as MAC_HEAVY_PKGS
+# under their own -timeout 25m -- the cmd/gc process budget -- at -p=2, so
+# each heavy binary shares the runner with one other package instead of
+# three. If one still crosses 25m, escalate to -p=1 (full isolation) or a
+# test-go-test-shard matrix job; do not raise the sweep's own 15m, whose
+# short fuse is what surfaces a genuine hang everywhere else.
 # go list runs outside TEST_ENV/env -i here, so a toolchain mismatch (e.g. a
 # pinned setup-go version older than go.mod's directive) makes go list fail;
 # $(shell ...) swallows that non-zero exit and yields an empty string, which
 # would otherwise make go test silently run zero packages. Guard it: an empty
 # result is always a go list failure, never an intentional "test nothing".
-MAC_UNIT_PKGS = $(or $(strip $(shell go list ./... | grep -v -e '/cmd/gc$$' -e '/internal/workladder$$')),$(error MAC_UNIT_PKGS resolved to an empty package list -- go list failed (check the Go toolchain against go.mod) or matched no packages))
+MAC_UNIT_PKGS = $(or $(strip $(shell go list ./... | grep -v -e '/cmd/gc$$' -e '/internal/workladder$$' -e '/examples/bd/dolt$$' -e '/internal/api$$')),$(error MAC_UNIT_PKGS resolved to an empty package list -- go list failed (check the Go toolchain against go.mod) or matched no packages))
+
+# MAC_HEAVY_PKGS: the real-subprocess pair MAC_UNIT_PKGS excludes (see the
+# vp-9iihu comment above). Static list on purpose: the pair is chosen by
+# what the packages do (dolt/bd subprocess journeys), not by what go list
+# finds, and scripts/makefile_go_list_guard_test.go pins both the exclusion
+# from the sweep and their presence in the Linux cover sweep.
+MAC_HEAVY_PKGS = ./examples/bd/dolt ./internal/api
 
 ## test-mac-pkgs-guard: fail when MAC_UNIT_PKGS is empty. A failed go list
 ## expands it to nothing, and go test over no packages passes vacuously.
@@ -896,9 +919,12 @@ MAC_UNIT_PKGS = $(or $(strip $(shell go list ./... | grep -v -e '/cmd/gc$$' -e '
 test-mac-pkgs-guard:
 	@test -n "$(strip $(MAC_UNIT_PKGS))" || { echo "test-mac: go list found no packages; refusing to pass over an empty sweep" >&2; exit 1; }
 
-## test-mac: Mac unit sweep with cmd/gc and internal/workladder excluded (see MAC_UNIT_PKGS); cmd/gc covered by the Mac sharded job.
+## test-mac: Mac unit sweep with cmd/gc, internal/workladder and the two heavy
+## real-subprocess packages excluded (see MAC_UNIT_PKGS); cmd/gc is covered by
+## the Mac sharded job, the heavy pair by the second recipe line.
 test-mac: test-mac-pkgs-guard test-fsys-darwin-compile
 	$(TEST_ENV) GC_FAST_UNIT=1 scripts/go-test-observable test-mac -- -p=4 -count=1 -timeout 15m $(MAC_UNIT_PKGS)
+	$(TEST_ENV) GC_FAST_UNIT=1 scripts/go-test-observable test-mac-heavy -- -p=2 -count=1 -timeout 25m $(MAC_HEAVY_PKGS)
 
 ## test-coarse-clock: creation-order suites under a millisecond MemStore clock.
 ## The gc_coarse_clock tag reproduces on Linux the same-tick creates macOS's
