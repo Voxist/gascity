@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/gastownhall/gascity/internal/config"
 	"github.com/gastownhall/gascity/internal/execenv"
 	"github.com/gastownhall/gascity/internal/runtime"
 )
@@ -826,22 +827,37 @@ func agentScriptHookBeadWithRunner(stderr io.Writer, runHook agentScriptHookRunn
 // agentScriptHookExitIsNoWork decides whether a non-zero `gc hook` exit with
 // no ready work is the graceful empty turn or a hook failure. Script mode runs
 // the hook in-process, so it has the exit code, and the code is the primary
-// signal; stderr text is only the secondary filter for exit 1. Precedence:
+// signal; stderr text is only the secondary filter for exits 1 and 3.
+// Precedence:
 //
-//  1. exit 2 is the store-unavailable contract (reportWorkQueryFailure): a
-//     failure whatever stderr says. Any exit other than 1 is likewise never
-//     the empty turn.
-//  2. exit 1 is benign only if every remaining stderr line is a stamped
-//     exit-0 diagnostic (hookWorkQueryDiagPrefix, forwarded by
-//     hookWorkQueryRunner — the origin-gate refusal, driver reconnect chatter
-//     on a federated city) or a warning. Any other line is a failure report
-//     the hook itself wrote.
+//  1. Only exits 1 and 3 can be the empty turn. Any other exit is a failure
+//     whatever stderr says; exit 2 in particular is the store-unavailable
+//     contract (reportWorkQueryFailure).
+//  2. exit 3 is the discovery door's gated-empty answer (vc-0sub S1): the
+//     pool tier was refused, not drained. It also needs the origin-gate
+//     refusal on stderr — an unexplained exit 3 stays a failure.
+//  3. exit 1 and exit 3 are then benign only if stderr carries no
+//     store-unavailable token and every line is a stamped exit-0 diagnostic
+//     (hookWorkQueryDiagPrefix, forwarded by hookWorkQueryRunner — the
+//     origin-gate refusal, driver reconnect chatter on a federated city) or
+//     a warning. Any other line is a failure report the hook itself wrote, so
+//     a gated seat whose own store read also failed is a failure too.
 //
 // Reading stderr text first let a store outage whose every line said
 // "warning" fall through to the empty turn: the classifier-side
 // idle-agents-with-work-waiting dead-drop.
 func agentScriptHookExitIsNoWork(code int, output, stderr string) bool {
-	if code != 1 {
+	switch code {
+	case 1:
+		// The plain empty answer: the shared line checks below decide.
+	case hookExitPoolTierGated:
+		// vc-0sub S1: the discovery door's gated-empty answer. The refusal is
+		// a policy disclosure, not a failure, but an exit 3 it did not ride is
+		// an unknown code and fails closed.
+		if !strings.Contains(stderr, config.PoolDemandOriginGateRefusalPrefix) {
+			return false
+		}
+	default:
 		return false
 	}
 	if workQueryHasReadyWork(output) {

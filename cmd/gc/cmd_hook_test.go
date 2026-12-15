@@ -2121,8 +2121,11 @@ esac
 		{name: "manual adhoc pool instance", origin: "manual", alias: "worker-adhoc-manual", session: "worker-adhoc-manual", wantCode: 0, wantRouted: true},
 		// Manual session that is NOT an instance of this pool — a plain
 		// operator-chosen identity with no adhoc shape. The origin gate still
-		// keeps it out of the pool's generic routed demand, audibly.
-		{name: "manual other identity", origin: "manual", alias: "operator-chat", session: "operator-chat", wantCode: 1},
+		// keeps it out of the pool's generic routed demand, audibly. The gated
+		// empty answer exits hookExitPoolTierGated, not 1 (vc-0sub S1): "never
+		// probed" is not "probed and drained", and a caller that discards stderr
+		// must be able to tell them apart by the code alone.
+		{name: "manual other identity", origin: "manual", alias: "operator-chat", session: "operator-chat", wantCode: hookExitPoolTierGated},
 		// Named session probing its OWN claim identity (GC_ALIAS == poolDemandTarget()
 		// == "worker"): the gate admits self-routed discovery so the session can
 		// claim work routed to itself. This is the C2 fix (ga-6wkhl) and the direct
