@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gastownhall/gascity/internal/events"
+
 	"github.com/gastownhall/gascity/internal/agent"
 	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
@@ -2458,7 +2460,7 @@ func releaseProbeAssignments(store *conditionalReleaseProbeStore, work beads.Bea
 		nil,
 		nil,
 		nil,
-		nil, nil,
+		nil, nil, events.Discard,
 	)
 }
 
@@ -2702,7 +2704,7 @@ func TestReleaseOrphanedPoolAssignment_FencedFallbackFollowsAResolveTarget(t *te
 		t.Fatal("the wrapper promotes the writer itself; the case needs one that only declares a target")
 	}
 
-	if !releaseOrphanedPoolAssignment(wrapper, work, false) {
+	if !releaseOrphanedPoolAssignment(wrapper, work, false, nil) {
 		t.Fatal("release through the wrapper = false, want the fenced release to land on its target")
 	}
 	if len(store.assignmentUpdates) != 1 {
@@ -2767,7 +2769,7 @@ func releaseOrphanedPoolAssignmentsFromBeads(
 	}
 	// Single-store fixtures: the session class resolves to the work store, which
 	// is what a city without a [storage.classes] sessions binding does.
-	return releaseOrphanedPoolAssignments(store, beads.SessionStore{Store: store}, cfg, cityPath, infos, assignedWorkBeads, assignedWorkStores, assignedWorkStoreRefs, rigStores, nil, nil, nil)
+	return releaseOrphanedPoolAssignments(store, beads.SessionStore{Store: store}, cfg, cityPath, infos, assignedWorkBeads, assignedWorkStores, assignedWorkStoreRefs, rigStores, nil, nil, nil, events.Discard)
 }
 
 // gcSweepSessionBeadsFromBeads projects raw session beads to session.Info and
@@ -2872,7 +2874,7 @@ func TestReleaseOrphanedPoolAssignments_SkipsLiveModernPoolSessionWhenLiveListMi
 		nil,
 		nil,
 		nil,
-		nil, nil,
+		nil, nil, events.Discard,
 	)
 	if len(released) != 0 {
 		t.Fatalf("released = %v, want none — the owning pool session is live", released)

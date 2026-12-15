@@ -9,8 +9,11 @@ shard's packages-* shards) differs from the unit lane only in packages that
       package's go_test srcs, and rules_go compiles them only under
       --config=integration), or
   (b) gate tests on GC_FAST_UNIT=0 through processgrouptest's
-      RequireRealProcessSignals or herdrtest's RequireLive, which
-      .bazelrc's test:integration config turns on.
+      RequireRealProcessSignals or herdrtest's RequireLive — or herdrtest's
+      SkipReason called directly, the form a wrapper takes when the package's
+      TestMain shadows PATH and the real binary's presence must be passed in
+      (internal/runtime/herdr's requireLiveHerdr) — which .bazelrc's
+      test:integration config turns on.
 
 Every other package's go_test builds and behaves identically in both builds,
 so the unit lane already covers it. This script writes a test_suite naming
@@ -43,9 +46,18 @@ SKIP_DIRS = {".git", ".claude", ".worktrees", "node_modules", "third_party", ".g
 
 GO_BUILD_RE = re.compile(r"^//go:build (?P<expr>.+)$", re.MULTILINE)
 INTEGRATION_TAG_RE = re.compile(r"(?<![\w.])integration(?![\w.])")
-# A gate call as a statement of its own (not text inside a string literal).
+# A gate call as a statement of its own, or as an `if reason := ...`
+# initializer (requireLiveHerdr's shape) — never text inside a string literal
+# (a leading quote is not whitespace, a name, or an assignment).
+# herdrtest.SkipReason matches the gate's direct form: a package whose TestMain
+# puts a fake first on PATH gates through its own wrapper calling SkipReason
+# with the real binary's presence (internal/runtime/herdr's requireLiveHerdr),
+# not through RequireLive's PATH lookup — same GC_FAST_UNIT=0 decision, one
+# predicate, so the package joins the tier either way. The in-package bare
+# `SkipReason(` of herdrtest's own unit tests does not match (no package
+# prefix), and that package's tests do not read the env, so it stays out.
 FAST_UNIT_GATE_RE = re.compile(
-    r"^\s+(?:processgrouptest\.RequireRealProcessSignals|herdrtest\.RequireLive)\(", re.MULTILINE)
+    r"^\s+(?:(?:if\s+)?[A-Za-z_]\w*\s*(?::=|=)\s*)?(?:processgrouptest\.RequireRealProcessSignals|herdrtest\.(?:RequireLive|SkipReason))\(", re.MULTILINE)
 GO_TEST_NAME_RE = re.compile(r'^go_test\(\n    name = "(?P<name>[^"]+)"', re.MULTILINE)
 SOLO_SUITE_NAME_RE = re.compile(r'^test_suite\(\n    name = "(?P<name>[^"]+_integration_solo_tests)"', re.MULTILINE)
 

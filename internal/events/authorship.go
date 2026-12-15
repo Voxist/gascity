@@ -216,9 +216,13 @@ var builtinAuthorship = map[string]Authorship{
 	// derives. A logged execution.step_completed is read as journal-confirmed
 	// (executionevent's CompletedFactIndex.Absorb), so a copy from a box would
 	// mint a completion: Controller by D13, against rule 3.
-	BeadWorktreeReaped:       AuthorController,
-	BeadWorktreeReapSkipped:  AuthorController,
-	BeadDeadAssigneeReopened: AuthorController,
+	BeadWorktreeReaped:      AuthorController,
+	BeadWorktreeReapSkipped: AuthorController,
+	// ADR-0089 D1: stamped by the controller's orphan release from the
+	// worktree state only it observes at release time — a box copy would
+	// mint a custody warning for a worktree it cannot see.
+	BeadWorktreeSalvageRequired: AuthorController,
+	BeadDeadAssigneeReopened:    AuthorController,
 	// Also recorded by gc rig add, a city-host admin command (rule 4).
 	BeadsBlockedRecomputed: AuthorController,
 	// The API server and the controller's op sweeper, both in the
