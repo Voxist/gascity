@@ -160,6 +160,64 @@ func TestGoTestObservableRecordsValidFailureWithoutChangingProductStatus(t *test
 	}
 }
 
+// TestGoTestObservableSurfacesPackageOnlyFailure pins the fix for the
+// vp-9vl7z Mac-lane failure (2026-12-07): a -timeout watchdog kill reports a
+// package fail with Test unset and leaves running tests without terminal
+// events. The failure details must name the failed package, extract the panic
+// block (the "running tests:" list sits at the head of the goroutine dump and
+// is otherwise buried), and must not claim no failure event was emitted.
+func TestGoTestObservableSurfacesPackageOnlyFailure(t *testing.T) {
+	t.Parallel()
+
+	events := strings.Join([]string{
+		`{"Time":"2026-07-14T00:00:00Z","Action":"run","Package":"github.com/gastownhall/gascity/internal/example","Test":"TestSlow"}`,
+		`{"Time":"2026-07-14T00:00:05Z","Action":"pass","Package":"github.com/gastownhall/gascity/internal/example","Test":"TestQuick","Elapsed":0.1}`,
+		`{"Time":"2026-07-14T00:15:00Z","Action":"output","Package":"github.com/gastownhall/gascity/internal/example","Output":"panic: test timed out after 15m0s\n"}`,
+		`{"Time":"2026-07-14T00:15:00Z","Action":"output","Package":"github.com/gastownhall/gascity/internal/example","Output":"running tests:\n\tTestSlow (15m0s)\n"}`,
+		`{"Time":"2026-07-14T00:15:00Z","Action":"output","Package":"github.com/gastownhall/gascity/internal/example","Output":"goroutine 1 [running]:\n"}`,
+		`{"Time":"2026-07-14T00:15:00Z","Action":"fail","Package":"github.com/gastownhall/gascity/internal/example","Elapsed":900.1}`,
+		`{"Time":"2026-07-14T00:16:00Z","Action":"output","Package":"github.com/gastownhall/gascity/internal/other","Output":"ok  \tgithub.com/gastownhall/gascity/internal/other 30.0s\n"}`,
+		`{"Time":"2026-07-14T00:16:00Z","Action":"pass","Package":"github.com/gastownhall/gascity/internal/other","Elapsed":30}`,
+	}, "\n") + "\n"
+	_, output := runObservableWithFakeGo(t, events, 1)
+	for _, want := range []string{
+		"failed package (no failing test -- a -timeout watchdog kill, a build failure, or a dead test binary): github.com/gastownhall/gascity/internal/example",
+		"panic: test timed out after 15m0s",
+		"running tests:",
+		"\tTestSlow (15m0s)",
+	} {
+		if !strings.Contains(string(output), want) {
+			t.Fatalf("observable output does not contain %q:\n%s", want, output)
+		}
+	}
+	for _, banned := range []string{
+		"no failure event at all",
+		"no test-level failure event was emitted",
+	} {
+		if strings.Contains(string(output), banned) {
+			t.Fatalf("observable output claims no verdict despite a package fail:\n%s", output)
+		}
+	}
+}
+
+// TestGoTestObservableNamesVerdictLossWhenNothingFailed pins the infra-shaped
+// report: a non-zero go test exit with no test-level and no package-level
+// fail event anywhere in the JSONL is a lost verdict, not a test regression.
+func TestGoTestObservableNamesVerdictLossWhenNothingFailed(t *testing.T) {
+	t.Parallel()
+
+	events := `{"Action":"pass","Package":"github.com/gastownhall/gascity/internal/example","Elapsed":0.3}` + "\n"
+	_, output := runObservableWithFakeGo(t, events, 1)
+	for _, want := range []string{
+		"no failure event at all: go test exited 1 without emitting any test or package failure",
+		"treat as a lost verdict/infra failure, not a test regression",
+	} {
+		if !strings.Contains(string(output), want) {
+			t.Fatalf("observable output does not contain %q:\n%s", want, output)
+		}
+	}
+}
+
 func TestGoTestObservableSkipsTimingWhenModuleIdentityIsUnavailable(t *testing.T) {
 	t.Parallel()
 
