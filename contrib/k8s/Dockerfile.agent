@@ -24,16 +24,16 @@ FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120
 # source declares; BD_SOURCE_REF is the commit built from. No published
 # upstream release carries schema 0074 yet, so this image builds bd from the
 # Voxist/beads fork, whose newest upstream ancestor (BD_LIB_REF
-# 3c205e0a41e4) is the commit gc's go.mod links — same schema, no skew.
-# BD_SOURCE_REF is the commit the fork's annotated v1.96.1 tag names
-# (296b01a30); see deps.env.
+# 4c21ddec803f) is the commit gc's go.mod links — same schema, no skew.
+# BD_SOURCE_REF is the commit the fork's annotated v1.96.3 tag names
+# (984a98950); see deps.env.
 # Retire the bridge once a release >= 0074 exists on a module-resolvable repo:
 # set BD_VERSION to that tag and drop BD_SOURCE_REF/BD_SOURCE_SHA256.
-ARG BD_VERSION=v1.96.1
+ARG BD_VERSION=v1.96.3
 ARG BD_REPO=Voxist/beads
-ARG BD_SOURCE_REF=296b01a308543adab56c5775018997a75aacf901
-ARG BD_SOURCE_SHA256=c5aae28925dbb90b39db470eeb3587c1af94a3e0cd92c43e16fd4815a9421333
-ARG BD_BUILD=296b01a30
+ARG BD_SOURCE_REF=984a98950772143ca8d43275b794bd29ae2138be
+ARG BD_SOURCE_SHA256=b412f04a7911422d53cdc4eba2559325c8d587e3010878b42dc7fba62ab21515
+ARG BD_BUILD=984a98950
 ARG BD_BRANCH=HEAD
 # 1.83.2, not 1.83.1: CVE-2026-84445 (HIGH) covers <=1.83.1. The pinned
 # source declares 1.83.2, so this is a match, not an override.
@@ -59,8 +59,8 @@ ARG XNET_VERSION=0.64.0
 ARG JOSE_VERSION=4.1.6
 # klauspost/compress 1.20.2 fixes GO-2026-6865 (panic on two-block frames,
 # <1.20.2) and requires no other module, so its `go get` cannot move any of
-# the pins above. BD_SOURCE_REF's go.mod declares 1.20.2 itself since
-# Voxist/beads#80 (bd 1.96.1), so this is parity, not a lift; it stays as the
+# the pins above. BD_SOURCE_REF's go.mod declares 1.20.2 itself (since
+# Voxist/beads#80, bd 1.96.1), so this is parity, not a lift; it stays as the
 # floor against a later source bump regressing it.
 ARG COMPRESS_VERSION=1.20.2
 
@@ -72,12 +72,11 @@ ARG COMPRESS_VERSION=1.20.2
 # security floor. Each must be >= what the pinned source already declares —
 # pinning BELOW it silently downgrades the shipped binary (ga-0emb8: an ARG
 # below what the graph selects fails its exact `go version -m` assertion). At
-# BD_SOURCE_REF 296b01a30 (v1.96.1) the source resolves grpc 1.83.2, x/text
-# 0.43.0, x/crypto 0.58.0, x/mod 0.41.0, thrift 0.24.0, x/net 0.62.0 and
-# go-jose/v4 4.1.6 and klauspost/compress 1.20.2 on its own (v1.96.0's source
-# still had compress 1.18.7, which COMPRESS_VERSION lifted). XNET_VERSION lifts
-# x/net to 0.64.0 (GO-2026-7051 / GO-2026-7052), which raises x/text, x/crypto
-# and x/mod to 0.44.0, 0.60.0 and 0.42.0; the rest are held at parity. Keep each
+# BD_SOURCE_REF 984a98950 (v1.96.3) the source resolves grpc 1.83.2, x/text
+# 0.44.0, x/crypto 0.60.0, x/mod 0.42.0, thrift 0.24.0, x/net 0.64.0,
+# go-jose/v4 4.1.6 and klauspost/compress 1.20.2 on its own, so every override
+# is now parity (v1.96.1's source still had x/net 0.62.0, which XNET_VERSION
+# lifted, raising x/text, x/crypto and x/mod with it). Keep each
 # `go get` and its trailing
 # `go version -m` check: together they fail the build if a later source bump
 # regresses one of them instead of silently shipping it. Raise them with the

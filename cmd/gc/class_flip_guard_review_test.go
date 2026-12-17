@@ -468,7 +468,7 @@ func TestGcBdClassGuardKnowsTheFleetsFlags(t *testing.T) {
 }
 
 // TestGcBdSplitLabelRemovePrefixIsRefused: on every bd whose `label remove`
-// takes --prefix (Enterprise 1.3.0, the fork's 1.96.1), that flag makes every
+// takes --prefix (Enterprise 1.3.0, the fork's 1.96.1 and 1.96.3), that flag makes every
 // positional a bead id and strips each one's labels matching the prefix, while
 // the judge reads the last positional as the one label removed. It is refused
 // in either position; the plain removal is still judged and forwarded.

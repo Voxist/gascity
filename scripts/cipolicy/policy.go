@@ -535,7 +535,11 @@ const (
 	// phase. No new job, trigger, permission or secret. Taken from the
 	// candidate digest TestCurrentWorkflowsMatchPolicy printed for the changed
 	// workflow.
-	expectedNightlyExecutionHash = "93277a513b7ea9bc6140c98e9a8efcce8aa2b61a4862a502126f5d0333c0cb47"
+	// Re-derived for the bd v1.96.3 repin (ga-05vt3.101): BD_VERSION (v1.96.1
+	// -> v1.96.3) and BD_SOURCE_REF (296b01a30 -> 984a98950) at nightly.yml's
+	// two pin sites, nothing else. Taken from the candidate digest
+	// TestCurrentWorkflowsMatchPolicy printed for the repinned workflow.
+	expectedNightlyExecutionHash = "d6d88b247751b19290cc1227336db85b12c49c36f4493f795b7cf2fea049b834"
 	// Setup action: reviewed delta (Go module fetch resilience) is setup-go
 	// `cache: false` and one step right after it,
 	// `uses: ./.github/actions/go-mod-download`. Then the claude-version

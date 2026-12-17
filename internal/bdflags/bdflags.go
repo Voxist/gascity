@@ -6,7 +6,10 @@
 // Sourced from bd <sub> --help output (2026-07-13, bd v1.1.0); kept current
 // against the pinned bd by TestBdFlagManifestCurrent (latest: bd v1.96.0 at
 // 9dbe41b77, 2026-11-10, which needed no additions; bd v1.96.1 at 296b01a30
-// changes no bd code beyond its version metadata, so the same holds).
+// changes no bd code beyond its version metadata, so the same holds; bd
+// v1.96.3 at 984a98950, 2026-12-17, adds the BDP client commands, which gc
+// bd refuses on split cities, and update/ready --ttl, list --include-all-types
+// and show --head, added below).
 package bdflags
 
 import (
@@ -145,6 +148,9 @@ var valueFlagsBySub = map[string]map[string]bool{
 		// Added 2026-08-11 against bd a75c226c9 (0062-era conditional writes);
 		// --force (bool, below) same provenance.
 		"--if-assignee": true, "--if-status": true,
+		// --ttl (a Go duration: the claim lease's length with --claim) added
+		// 2026-12-17 against bd 984a98950 (v1.96.3, schema-0075 repin).
+		"--ttl": true,
 		// --if-revision added 2026-10-29 against bd 4ff2418f7 (v1.95.0,
 		// schema-0072 repin, ga-s69mk.18): upstream 37acca96d (#7203), the
 		// revision compare-and-swap guard, also on close, reopen and delete.
@@ -196,6 +202,9 @@ var valueFlagsBySub = map[string]map[string]bool{
 		"--max-rows": true, "--metadata-field": true, "--mol": true,
 		"--mol-type": true, "--offset": true, "--parent": true, "-p": true,
 		"--priority": true, "-s": true, "--sort": true, "-t": true, "--type": true,
+		// --ttl (the claim lease's length with --claim) added 2026-12-17
+		// against bd 984a98950 (v1.96.3, schema-0075 repin).
+		"--ttl": true,
 	},
 	"list": {
 		"-a": true, "--assignee": true, "--closed-after": true, "--closed-before": true,
@@ -303,7 +312,10 @@ var boolFlagsBySub = map[string]map[string]bool{
 		// gave `bd list` the hydration toggle `bd show --include-comments`
 		// already had — streams full comment bodies in --json output.
 		"--include-comments": true,
-		"--all":              true, "--brief": true, "--deferred": true, "--deps": true,
+		// --include-all-types added 2026-12-17 against bd 984a98950 (v1.96.3,
+		// schema-0075 repin): every issue type and the wisp plane.
+		"--include-all-types": true,
+		"--all":               true, "--brief": true, "--deferred": true, "--deps": true,
 		"--empty-description": true, "--flat": true, "--include-ephemeral": true,
 		"--include-gates": true, "--include-infra": true, "--include-templates": true,
 		"--long": true, "--no-assignee": true, "--no-labels": true, "--no-pager": true,
@@ -312,6 +324,9 @@ var boolFlagsBySub = map[string]map[string]bool{
 		"--skip-labels": true, "--tree": true, "-w": true, "--watch": true,
 	},
 	"show": {
+		// --head added 2026-12-17 against bd 984a98950 (v1.96.3, schema-0075
+		// repin): a short view of a long issue.
+		"--head":       true,
 		"--brief-deps": true, "--children": true, "--current": true, "--include-comments": true,
 		"--include-dependents": true, "--local-time": true, "--long": true,
 		"--refs": true, "--short": true, "--thread": true, "-w": true, "--watch": true,
