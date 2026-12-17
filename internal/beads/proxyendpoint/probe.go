@@ -142,7 +142,7 @@ type IgnoredSentinelFlooredTable struct {
 }
 
 // ignoredSentinelFlooredTables are the pinned library's floored sentinel
-// tables, in its probing order (go.mod, v1.3.1-0.20261104055431-3c205e0a41e4).
+// tables, in its probing order (go.mod, v1.3.1-0.20261215130808-4c21ddec803f).
 //
 // All four are dolt_ignored, so they live only in a clone's working set and a
 // fresh clone can arrive with ignored_schema_migrations at-latest but without

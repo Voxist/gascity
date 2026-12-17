@@ -99,10 +99,10 @@ import (
 // SchemaVersions().
 const (
 	// SchemaCursorMain is schema.LatestVersion() for the pinned library.
-	SchemaCursorMain = 74
+	SchemaCursorMain = 75
 	// SchemaCursorIgnored is schema.LatestIgnoredVersion() for the pinned
 	// library.
-	SchemaCursorIgnored = 31
+	SchemaCursorIgnored = 32
 )
 
 // PinnedSchemaCursors returns the pair a proxied database must already be at
