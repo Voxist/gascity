@@ -176,6 +176,14 @@ func PinnedSchemaCursors() (main, ignored int) {
 // migration file. A clamped lane reads as ignored/behind, which is the true
 // statement — the library believes that database is behind.
 //
+// One gap remains at the pinned library (4c21ddec8): its migrate() also
+// treats an is_blocked_repair_owed_0075 metadata key committed at HEAD as
+// pending work at current cursors, and re-runs ignored 0032, which commits
+// the issues, dependencies and metadata tables. This gate reads cursors and
+// sentinels only, so a 0075/0032 database carrying that key (pulled from a
+// peer whose migration pass died after 0075) is admitted. bd migrate schema
+// clears the key; check it is absent after a migration window.
+//
 // Both lanes are checked and the main lane is reported first when both drift,
 // because that is the one bd's own shared-store migration gate consults: a
 // reader who sees "main" knows bd would have refused too, where "ignored" is

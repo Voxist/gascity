@@ -98,12 +98,12 @@ func TestAgentImageRebuildsBDAndGCWithPatchedGRPC(t *testing.T) {
 	const (
 		// FORK DIVERGENCE — FORK-FIRST BRIDGE (ga-zzcjs; supersedes the
 		// ADR-0026 C5 upstream bridge). The image builds bd from the
-		// Voxist/beads fork (schema 0074 plus fork-only fixes; the
-		// 0072->0074 store migration is a deliberate `bd migrate schema`
-		// in a window, vp-pb00j). go.mod links BD_LIB_REF — the fork's newest
+		// Voxist/beads fork (schema 0075 plus fork-only fixes; the
+		// 0074->0075 store migration is a deliberate `bd migrate schema`
+		// in a window, ga-05vt3.101). go.mod links BD_LIB_REF — the fork's newest
 		// upstream ancestor — because fork commits do not resolve on the
 		// module path. These values move together with deps.env and go.mod;
-		// a published release >= 0074 on a module-resolvable repo retires
+		// a published release >= 0075 on a module-resolvable repo retires
 		// the bridge (one change: BD_VERSION=tag, drop the refs). Upstream
 		// v1.3.x is not such a release: it tops out at schema 0066.
 		// BD_VERSION is the string the pinned commit declares (1.96.3). bdSourceRef

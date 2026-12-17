@@ -87,11 +87,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   8593da370) and pins bd v1.96.3 (Voxist/beads 984a98950). The new migrations
   0075 and ignored 0032 recompute `is_blocked`; no table or column changes.
   This gc reads a 0074 database through the bd CLI, more slowly, and returns
-  to its native store after a `gc suspend`/`gc resume` around the migration;
-  it never migrates a database itself. bd 1.96.3 refuses writes to a 0074
-  database, so install it only together with `bd migrate schema`. On split
-  cities `gc bd` refuses bd 1.96.3's experimental BDP client commands
-  (`bdp`, `call`, `pull`, `reflect`, `asbuilt`, `stdlib`).
+  to its native store after a `gc suspend`/`gc resume` around the migration.
+  It does not migrate a database behind it; the one exception is a 0075/0032
+  database still holding a committed `is_blocked_repair_owed_0075` key,
+  which its open repairs, so check that key is gone after the migration.
+  bd 1.96.3 refuses writes to a 0074 database, so install it only together
+  with `bd migrate schema`, with `--force` on a database with a Dolt remote
+  or a proxied-server workspace. On split cities `gc bd` refuses bd 1.96.3's
+  experimental BDP client commands (`bdp`, `call`, `pull`, `reflect`,
+  `asbuilt`, `stdlib`). Since bd 1.96.2, `bd update --claim` refuses a bead
+  with an open blocker; gc's bd-backed store now reports that as a claim not
+  won instead of an error.
 
 - **`gc import status --json` reports bundled packs at their canonical pin
   as kind `builtin`, not `remote` (vp-fkrl).** Before, every git-backed
