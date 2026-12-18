@@ -150,7 +150,7 @@ func TestIgnoredSentinelsMatchPinnedBeads(t *testing.T) {
 }
 
 // pinnedCursorRealityFloorDigest is cursorRealityFloorDigest at the pinned
-// beads (this fork pins v1.3.1-0.20261104055431-3c205e0a41e4,
+// beads (this fork pins v1.3.1-0.20261215130808-4c21ddec803f,
 // internal/storage/schema/schema.go: cursorRealityFloor delegates to
 // cursorReality, where sentinel tables floor at 0 and short-circuit, then
 // floored sentinel tables and sentinel columns each clamp to the lowest

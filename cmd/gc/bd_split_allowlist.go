@@ -162,7 +162,7 @@ var bdSplitAllowlist = map[string]bdSplitCommand{
 	"q":               {judge: judgeBdCreate, why: "judged: the bead's type and labels are classified"},
 	"update":          {judge: judgeBdUpdate, why: "judged: type/label/metadata writes are classified against the bead they land on"},
 	"label add":       {judge: judgeBdLabelAddRemove, why: "judged against the bead"},
-	"label remove":    {judge: judgeBdLabelAddRemove, exclude: []string{"--prefix"}, why: "judged against the bead; --prefix (Enterprise 1.3.0, the fork's 1.96.1) is not vetted: it makes every positional a bead id and strips each one's labels matching the prefix, while the judge reads the last positional as the one label removed"},
+	"label remove":    {judge: judgeBdLabelAddRemove, exclude: []string{"--prefix"}, why: "judged against the bead; --prefix (Enterprise 1.3.0, the fork's 1.96.1 and 1.96.3) is not vetted: it makes every positional a bead id and strips each one's labels matching the prefix, while the judge reads the last positional as the one label removed"},
 	"label propagate": {judge: judgeBdLabelPropagate, why: "judged: a class-marker label is refused"},
 	"tag":             {judge: judgeBdTag, why: "judged against the bead"},
 	"set-state":       {judge: judgeBdSetState, why: "judged against the bead"},
@@ -202,6 +202,8 @@ var bdSplitRefusedAliases = map[string]string{
 	"formula primitives": "an alias of formula schema, which is not allowlisted",
 	"backup add":         "an alias of backup init; use backup init",
 	"backup rm":          "an alias of backup remove, which is not allowlisted",
+	"bdp show":           "an alias of bdp get; the BDP client is refused",
+	"bdp patch":          "an alias of bdp update; the BDP client is refused",
 }
 
 // bdSplitRefusal is the decision for a command path that is not allowlisted.
@@ -243,6 +245,12 @@ var bdSplitRefusals = map[string]bdSplitRefusal{
 	"serve":             {"bd serve exposes bd's write API to any HTTP client, and none of those writes passes through gc", "the gc API (gc dashboard / the supervisor API), which routes writes by class"},
 	"connect":           {"it attaches the workspace to a bd serve gc does not route", bdSplitAltRequest},
 	"versions":          {"gc bd routes no by-id read of versioned history, so it would answer from whichever store is the default and report a binding bead as missing", bdSplitAltRequest},
+	"bdp":               {"the experimental BDP client (bd 1.96.3) talks to a BDP service gc does not route, like connect", bdSplitAltRequest},
+	"call":              {"the experimental BDP client (bd 1.96.3) talks to a BDP service gc does not route, like connect", bdSplitAltRequest},
+	"pull":              {"the experimental BDP client (bd 1.96.3) talks to a BDP service gc does not route, like connect", bdSplitAltRequest},
+	"reflect":           {"the experimental BDP client (bd 1.96.3) talks to a BDP service gc does not route, like connect", bdSplitAltRequest},
+	"asbuilt":           {"the experimental BDP client (bd 1.96.3) talks to a BDP service gc does not route, like connect", bdSplitAltRequest},
+	"stdlib":            {"the experimental BDP client (bd 1.96.3) talks to a BDP service gc does not route, like connect", bdSplitAltRequest},
 	"create-form":       {"it asks for the bead's fields interactively, so gc cannot classify the bead before bd writes it", "gc bd create with flags"},
 	"edit":              {"it edits through $EDITOR, which gc cannot judge", "gc bd update with flags"},
 	"todo":              {"not vetted", "gc bd create / gc bd close"},

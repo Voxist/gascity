@@ -65,6 +65,10 @@ func TestBdStoreClaimAgainstRealBd(t *testing.T) {
 		{"blocked status", func(t *testing.T, id string) { bd(t, "update", id, "--status", "blocked") }},
 		{"in_progress with no assignee", func(t *testing.T, id string) { bd(t, "update", id, "--status", "in_progress") }},
 		{"open and assigned to another actor", func(t *testing.T, id string) { bd(t, "update", id, "--assignee", "worker-2") }},
+		{"blocked by an open bead", func(t *testing.T, id string) {
+			blocker := create(t, "open blocker")
+			bd(t, "dep", "add", id, blocker)
+		}},
 		{"claimed by another actor", func(t *testing.T, id string) {
 			if _, ok, err := rival.Claim(id); err != nil || !ok {
 				t.Fatalf("rival Claim(%s) = (ok=%v err=%v), want worker-2 to hold it", id, ok, err)

@@ -753,7 +753,8 @@ How a command gets through:
   no-value default, usage) with the visible projection of each pinned
   inventory: bd 1.3.2, bd 1.3.4 (bd 1.3.3 has the same tree), the
   bd 1.3.0 Enterprise build at commit `77612097cec0`, and the Voxist fork's
-  bd 1.96.1 at commit `296b01a30854` (the `deps.env` pin). A binary that
+  bd 1.96.1 at commit `296b01a30854` and bd 1.96.3 at commit `984a98950772`
+  (the `deps.env` pin). A binary that
   matches one is judged against that inventory; any other is refused, with a `gc_bd.refused` event and a
   `gc doctor` error (check `bd-command-inventory`, which `gc start` also
   warns about). The inventory is bd's own command tree, hidden flags
@@ -978,6 +979,7 @@ refused, `mol fart` and `protomolecule` included.
 | `backup restore` | the split-city path in `examples/bd/dolt/docs/journal-corruption-recovery.md` |
 | `dolt pull`, `vc`, `federation`, `sync`, `branch`, `conflicts`, `migrate`, `admin`, `init --db` | not available through `gc bd` on a split city: these maintain the store itself, and gc cannot judge what they write. Stop the city (`gc stop`) and have the store's operator carry out the maintenance under that operation's own runbook; then `gc start`, whose boot check refuses to serve if the work store holds an infrastructure row, and `gc doctor` |
 | `serve` | the gc API, which routes writes by class |
+| the experimental BDP client (bd 1.96.3): `bdp`, `call`, `pull`, `reflect`, `asbuilt`, `stdlib` | none: it talks to a BDP service gc does not route, as `connect` does |
 | `create-form`, `edit` | `gc bd create` / `gc bd update` with flags |
 | flags that point bd at another store: `-C`/`--directory`, `--db`, `--database`, `--profile`, `--server-url`, `--global`, `create`/`gate create --repo`, `dolt push --remote`, `cook --search-path`, and init's backend, server and remote flags | `gc bd --rig <rig>` to pick a scope; for anything else, none |
 

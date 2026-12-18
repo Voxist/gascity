@@ -26,7 +26,7 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.5
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
-	github.com/steveyegge/beads v1.3.1-0.20261104055431-3c205e0a41e4
+	github.com/steveyegge/beads v1.3.1-0.20261215130808-4c21ddec803f
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.23.0
@@ -267,4 +267,4 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-replace github.com/steveyegge/beads => github.com/Voxist/beads v1.1.1-0.20261113233511-b0548453ae8d
+replace github.com/steveyegge/beads => github.com/Voxist/beads v1.1.1-0.20261217204248-8593da3703ad

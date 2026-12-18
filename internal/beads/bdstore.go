@@ -1456,17 +1456,21 @@ func isExactIDQueryable(id string) bool {
 }
 
 // isBdClaimConflictMessage reports whether bd refused a claim because of the
-// bead's own state: another actor holds it, or its status is not claimable
-// (closed, deferred or blocked since the caller read it). bd prints the
-// latter as beads' ErrNotClaimable sentinel followed by the status, on both its
-// direct and proxied-server update paths. Either refusal wrote nothing.
+// bead's own state: another actor holds it, its status is not claimable
+// (closed, deferred or blocked since the caller read it), or it still has an
+// open local blocker (bd 1.96.2 and later). bd prints the status refusal as
+// beads' ErrNotClaimable sentinel followed by the status, on both its direct
+// and proxied-server update paths, and the blocker refusal as the
+// ErrClaimBlocked sentinel followed by the blockers. Every such refusal wrote
+// nothing.
 func isBdClaimConflictMessage(msg string) bool {
 	msg = strings.ToLower(msg)
 	return strings.Contains(msg, "already assigned") ||
 		strings.Contains(msg, "already claimed") ||
 		strings.Contains(msg, "claimed by") ||
 		strings.Contains(msg, "claim conflict") ||
-		strings.Contains(msg, strings.ToLower(issueops.ErrNotClaimable.Error()))
+		strings.Contains(msg, strings.ToLower(issueops.ErrNotClaimable.Error())) ||
+		strings.Contains(msg, strings.ToLower(issueops.ErrClaimBlocked.Error()))
 }
 
 // mapBdStatus maps bd's statuses to Gas City's 3. bd uses: open,

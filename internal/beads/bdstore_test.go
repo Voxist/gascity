@@ -6660,6 +6660,33 @@ func TestBdStoreClaimNotClaimableRefusalReturnsFalse(t *testing.T) {
 	}
 }
 
+// bdClaimBlockedRefusal is bd's verbatim stderr, as the exec runner folds it
+// into the error, for `bd update <id> --claim --json` refused because the bead
+// still has an open local blocker (bd 1.96.2 and later, upstream 67b2d8421).
+// Captured from bd 1.96.3 (Voxist/beads 984a98950).
+func bdClaimBlockedRefusal(id, blocker string) error {
+	return fmt.Errorf("exit status 1: cannot claim blocked issue: %s is blocked by [%s] (use --force to override)\n"+
+		`{"error":"1 of 1 issues failed to update","failed":[{"id":%q,"error":"cannot claim blocked issue: %s is blocked by [%s] (use --force to override)"}],"schema_version":1}`,
+		id, blocker, id, id, blocker)
+}
+
+// TestBdStoreClaimBlockedByOpenBlockerReturnsFalse pins bd's open-blocker
+// refusal as a claim this caller did not win. Since bd 1.96.2, `update
+// --claim` refuses a bead with an open blocks, waits-for or conditional-blocks
+// edge unless --force is given. Like a status refusal it wrote nothing, and
+// gc never passes --force on a claim, so Claim reports ok=false with a nil
+// error rather than a failed write.
+func TestBdStoreClaimBlockedByOpenBlockerReturnsFalse(t *testing.T) {
+	runner := func(_, _ string, _ ...string) ([]byte, error) { return nil, bdClaimBlockedRefusal("bd-42", "bd-41") }
+	claimed, ok, err := beads.NewBdStore("/city", runner).Claim("bd-42")
+	if err != nil {
+		t.Fatalf("Claim error = %v, want nil: an open-blocker refusal is a claim not won, not a failed write", err)
+	}
+	if ok {
+		t.Fatalf("Claim ok = true, want false; claimed=%+v", claimed)
+	}
+}
+
 // TestBdStoreClaimNonRefusalFailureStaysAnError keeps the false verdict to bd's
 // refusals: a claim that failed for any other reason is still an error.
 func TestBdStoreClaimNonRefusalFailureStaysAnError(t *testing.T) {

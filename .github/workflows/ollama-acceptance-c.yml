@@ -8,9 +8,9 @@ permissions:
 
 env:
   DOLT_VERSION: "2.6.0"
-  BD_VERSION: "v1.96.1" # version string; source commit in BD_SOURCE_REF (lockstep with go.mod beads pin; deps.env, vp-kpoi)
+  BD_VERSION: "v1.96.3" # version string; source commit in BD_SOURCE_REF (lockstep with go.mod beads pin; deps.env, vp-kpoi)
   BD_REPO: "Voxist/beads"
-  BD_SOURCE_REF: "296b01a308543adab56c5775018997a75aacf901" # fork-tip bd commit (schema 0074) — built from BD_REPO source by install-bd-archive.sh
+  BD_SOURCE_REF: "984a98950772143ca8d43275b794bd29ae2138be" # fork-tip bd commit (schema 0075) — built from BD_REPO source by install-bd-archive.sh
   ANTHROPIC_BASE_URL: https://ollama.com
   ANTHROPIC_API_KEY: ""
   ANTHROPIC_AUTH_TOKEN: ${{ secrets.OLLAMA_API_KEY }}
