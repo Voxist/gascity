@@ -247,10 +247,10 @@ func Catalog() []Entry {
 			"k8s", "exact:k8s", nil,
 			waivedRuntime(
 				repoSymbol("cmd/gc", "k8sProviderFromSession"),
-				time.Date(2026, time.December, 16, 0, 0, 0, 0, time.UTC),
+				time.Date(2027, time.January, 22, 0, 0, 0, 0, time.UTC),
 				"no runnable harness proves k8sProviderFromSession() against a live Kubernetes API plus pod exec lifecycle; focused secret-projection tests use fake K8s ops, and no kind/integration-tagged harness exists in internal/runtime/k8s."+
 					" The provider logic passes the full shared runtime contract on a fake k8sOps (internal/runtime/k8s/conformance_test.go#TestK8sSeamBackedConformance) through newSeamBackedFromProvider, the wrapping NewSeamBackedWithConfig applies under k8sProviderFromSession. It runs with prebaked=true, so the init-container staging and the workspace-ready wait are not exercised, and neither is the client-go transport in realK8sOps. That test cannot be this claim's proof: k8sProviderFromSession returns (runtime.Provider, error), and ValidateProofRefs requires the factory to return the constructor call directly as one of its three results, which Go does not allow for a two-result call. Closing it needs a ledger-mechanism decision: proof.go accepting an error-returning constructor, or a constructor signature change (vp-8eqrh)."+
-					" Renewed by owner decision 2026-11-07; the underlying test gap must be fixed separately.",
+					" Renewed by owner decision 2026-11-07, and by the Voxist fork on 2026-12-24 (ga-05vt3.104); the underlying test gap must be fixed separately.",
 			),
 		),
 		builtin(
@@ -267,10 +267,10 @@ func Catalog() []Entry {
 			"hybrid", "exact:hybrid", nil,
 			waivedRuntime(
 				repoSymbol("cmd/gc", "newHybridProvider"),
-				time.Date(2026, time.December, 26, 0, 0, 0, 0, time.UTC),
+				time.Date(2027, time.January, 29, 0, 0, 0, 0, time.UTC),
 				"cmd/gc.newHybridProvider is the selected registry construction boundary. It builds the K8s backend before it consults its routing predicate, so the shared runtime contract cannot run against the wrapper without a Kubernetes client configuration."+
 					" Its parts are covered separately: runtime.builtin.tmux is proved, the hybrid routing and wrapping is proved as runtime.composition.hybrid, and the k8s backend waits on runtime.builtin.k8s, which this claim depends on (vp-8eqrh)."+
-					" Renewed by owner decision 2026-10-05 to unblock gc 1.5.1 validation, and again on 2026-11-07; the underlying test gap must be fixed separately.",
+					" Renewed by owner decision 2026-10-05 to unblock gc 1.5.1 validation, again on 2026-11-07, and by the Voxist fork on 2026-12-24 (ga-05vt3.104); the underlying test gap must be fixed separately.",
 			),
 		),
 		builtin(
