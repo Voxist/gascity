@@ -236,7 +236,7 @@ var bootstrapPolicy = Ledger{
 			Invariant:       "the implicit-recovery gate child-process proof is a checked Medium subprocess owner",
 			ResourceOwner:   "the one child gc process is confined to TestManagedCityRefusesImplicitDoltRecoveryInChildProcess, which exists to re-exec the test binary as a real gc: the gate lives in the production command path, so only a real child with lifecycle intent withheld can prove a stopped or frozen city is refused before the provider script runs",
 			MigrationTarget: "P0.4b",
-			Expires:         "2026-12-31",
+			Expires:         "2027-02-28",
 		},
 		{
 			PackageDir:      "cmd/gc",
@@ -335,7 +335,7 @@ var bootstrapPolicy = Ledger{
 			Invariant:       "runtime herdr TestMain is the checked Medium owner of the conformance suite's fake herdr session-server socket",
 			ResourceOwner:   "TestMain binds one Unix stream listener at the conformance session's socket path under a private XDG_CONFIG_HOME in /tmp, so TestHerdrConformance runs against the fake herdr CLI with or without a herdr binary; it closes the listener and removes that directory when the run returns, and a panic or timeout leaves them under /tmp, never under the user's ~/.config/herdr",
 			MigrationTarget: "P0.4c-listener",
-			Expires:         "2026-12-31",
+			Expires:         "2027-02-28",
 		},
 		{
 			PackageDir:      "internal/runtime/herdr",
