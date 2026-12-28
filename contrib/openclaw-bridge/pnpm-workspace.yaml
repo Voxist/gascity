@@ -33,7 +33,26 @@ allowBuilds:
 # reach of any override. Drop the npm pin once openclaw pins npm >= 12.2.1.
 # @openclaw/imessage bundles its own zod 4.6.5 (bundleDependencies), which no
 # override can reach.
+# openclaw 2026.10.8 also exact-pins tar 7.5.22 and ws 8.22.0. ws 8.23.0 fixes
+# GHSA-37g9-w4hg-h9qr. tar's December 2026 advisories are fixed only in tar 8
+# (GHSA-7c32-79xj-j3jp needs 8.0.2), and tar 8 is a new API, so openclaw's own
+# tar callers (backup create/restore/verify, plugin feature artifacts,
+# worker-bundle archives, gateway worker environments) would break under it.
+# None is on the bridge's load path: lib/openclaw.mjs loads only
+# @openclaw/imessage's api.js and its .setup send/client chunks, plus
+# dist/extensions/telegram/runtime-api.js, and their static import graph
+# imports no tar. Drop the tar pin once openclaw no longer depends on tar
+# (2026.12.x does not), and the ws pin once openclaw pins ws >= 8.23.0. npm
+# 12.2.1 also bundles tar 7.5.22, which no override reaches either.
+# linkedom 0.18.13, which openclaw exact-pins, asks for htmlparser2 ^10.1.0, the
+# last line on domutils 3. GHSA-67qx-9g9r-35qr and GHSA-42h4-gpjh-8xhf are fixed
+# only in domutils 4.1.0, so htmlparser2 is held at the 12.0.0 openclaw itself
+# pins, which leaves one domutils 4 copy in the tree. Drop it once linkedom asks
+# for htmlparser2 >= 11 (0.18.15 does not).
 overrides:
+  htmlparser2: 12.0.0
   npm: 12.2.1
+  tar: 8.1.4
   undici: 8.12.4
+  ws: 8.23.1
   zod: 4.6.7
