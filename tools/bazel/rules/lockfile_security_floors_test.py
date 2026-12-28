@@ -8,8 +8,8 @@ copy in every committed lockfile must be at or above that floor.
 
 A package absent from a lockfile passes, so removing a dependency never breaks
 this test, and an upgrade keeps passing because a floor is a minimum. npm
-bundleDependencies copies (`inBundle`) are skipped: osv-scanner skips them too
-and no override reaches them.
+bundleDependencies copies (`inBundle`) are skipped: no override reaches them, and
+osv-scanner v2.7.0, which the workflow pins, skips them too (v2.7.1 reports them).
 
 Usage: lockfile_security_floors_test.py (run from the repo root, as the Bazel
 test does). When a floor is raised, say which advisories force it in FLOORS.

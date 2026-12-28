@@ -31,7 +31,9 @@ starlette>=1.1.0
 # arrays) and CVE-2026-111182 (HIGH, object key confusion on a hash collision).
 # The never-true marker keeps orjson out of the lock. mcp-agent-mail v0.3.2
 # declares it but never imports it. Among the locked packages only litellm's
-# proxy server modules need it, and mcp-agent-mail's litellm client calls do not
-# load those. Check both again when either is bumped. Drop this line once a
-# fixed orjson is released.
+# proxy modules require it. Uncached litellm calls do not load those; a litellm
+# cache hit does, but that path fails in this lock with or without orjson,
+# because soundfile (a litellm[proxy] extra) is not locked either. LLM features
+# are off by default (LLM_ENABLED). Check this again when mcp-agent-mail or
+# litellm is bumped. Drop this line once a fixed orjson is released.
 orjson; python_version < "3"
