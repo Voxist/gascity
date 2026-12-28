@@ -37,6 +37,8 @@ FLOORS: dict[str, tuple[str, str]] = {
     "vite": ("7.3.8", "GHSA-p4f5-76q4-ffq7"),
     # HIGH (8.7); jsdom pulls it into the dashboard's dev tree. Fixed in 8.1.1.
     "parse5": ("8.1.1", "GHSA-wp8c-jm64-5g84"),
+    "domutils": ("4.1.0", "GHSA-67qx-9g9r-35qr, GHSA-42h4-gpjh-8xhf"),
+    "es-toolkit": ("1.53.1", "GHSA-mc5p-3gj7-h877"),
 }
 
 # Every committed lockfile of an npm tree. mayor-chat has no pnpm-lock.yaml.
