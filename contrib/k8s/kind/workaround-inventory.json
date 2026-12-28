@@ -187,7 +187,7 @@
         "claude": "applied"
       },
       "necessity_evidence": "journal 23:41",
-      "removal_condition": "after ga-61pa5gih.11: no dry-run + identity.toml rewrite; gc start on the empty server succeeds, probe bead closes"
+      "removal_condition": "after ga-61pa5gih.11 (gastownhall/gascity#10214): no extra first start + identity.toml rewrite; gc start on the empty server succeeds, probe bead closes"
     },
     {
       "id": "session-k8s-env",
