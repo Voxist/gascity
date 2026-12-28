@@ -25,3 +25,13 @@ urllib3>=2.8.0
 cryptography>=50.0.0
 python-multipart>=0.0.30
 starlette>=1.1.0
+
+# Excluded, not floored: every orjson release through 3.13.0 (the latest) has
+# CVE-2026-120506 (CRITICAL, heap buffer overflow when serializing nested
+# arrays) and CVE-2026-111182 (HIGH, object key confusion on a hash collision).
+# The never-true marker keeps orjson out of the lock. mcp-agent-mail v0.3.2
+# declares it but never imports it. Among the locked packages only litellm's
+# proxy server modules need it, and mcp-agent-mail's litellm client calls do not
+# load those. Check both again when either is bumped. Drop this line once a
+# fixed orjson is released.
+orjson; python_version < "3"
