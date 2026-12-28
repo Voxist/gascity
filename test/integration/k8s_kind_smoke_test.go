@@ -66,6 +66,36 @@ func TestKindHarnessProbeClosesTheSpecificSlungBead(t *testing.T) {
 	}
 }
 
+// A new city on an empty Dolt server gets a project id from gc init that differs
+// from the one bd stamps when the first start creates the schema. gc start
+// --dry-run starts no bead store, so only a real first start produces the stamp
+// the identity-mismatch workaround has to copy.
+func TestKindHarnessAdoptsTheProjectIDOfANewDatabase(t *testing.T) {
+	f := newKindHarnessFixture(t)
+	f.options(t, map[string]any{"new_database_stamp": "10808ed3-3356-4edd-b3bc-2dd58dbe6793"})
+	log, err := f.run(t, "all")
+	if err != nil {
+		t.Fatalf("harness on a database that stamps its own project id: %v\n%s", err, log)
+	}
+	if report := f.report(t); report.Outcome != "pass" || !report.Smoke.Closed {
+		t.Fatalf("the city never ran the probe on the new database: %+v", report)
+	}
+}
+
+// A first start that fails for another reason leaves gc's own id in
+// metadata.json, so copying it would hide the failure until the second start.
+func TestKindHarnessStopsWhenTheFirstStartFailsForAnotherReason(t *testing.T) {
+	f := newKindHarnessFixture(t)
+	f.options(t, map[string]any{"start_failure": "gc start: fixture refusal"})
+	log, err := f.run(t, "all")
+	if err == nil {
+		t.Fatal("a city that never started ended in a passing run")
+	}
+	if !strings.Contains(log, "gc start: fixture refusal") || !strings.Contains(log, "first start") {
+		t.Errorf("harness did not name the failed first start and its error:\n%s", log)
+	}
+}
+
 func TestKindHarnessExplicitClaudeModeRequiresCredentials(t *testing.T) {
 	f := newKindHarnessFixture(t)
 	f.env["SMOKE_AGENT"] = "claude"
@@ -1038,7 +1068,21 @@ if tool == "gc":
         (city / "city.toml").write_text('[workspace]\nname = "fixture-city"\n[api]\nport = 9443\n')
         (city / ".beads/metadata.json").write_text('{"project_id":"fixture-project"}')
         (city / ".beads/identity.toml").write_text('id = "fixture-project"\n')
-    elif args and args[0] == "start": print("City started", flush=True); diagnostic()
+    elif args and args[0] == "start":
+        stamp = options.get("new_database_stamp")
+        if stamp and "--dry-run" in args: print("Dry-run: 0 agent(s) would start"); sys.exit(0)
+        if stamp:
+            # An empty server: the first real start creates the schema, bd stamps
+            # its own project id into the database and metadata.json, and gc
+            # refuses it until identity.toml agrees.
+            city = root / "state/run/city"
+            (city / ".beads/metadata.json").write_text(json.dumps({"project_id": stamp}))
+            if stamp not in (city / ".beads/identity.toml").read_text():
+                print("gc dolt-state ensure-project-id: PROJECT IDENTITY MISMATCH", flush=True); sys.exit(1)
+            if stamp not in (city / "agents/probe/agent.toml").read_text():
+                print("agent env lacks the database's project id", flush=True); sys.exit(1)
+        if options.get("start_failure"): print(options["start_failure"], flush=True); sys.exit(1)
+        print("City started", flush=True); diagnostic()
     elif args and args[0] == "status": print('{"running":true}')
     elif args and args[0] == "sling":
         if options.get("pause_at_smoke"):

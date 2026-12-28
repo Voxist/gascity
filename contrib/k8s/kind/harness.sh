@@ -605,11 +605,16 @@ city() {
   local pid=""
   # WORKAROUND(identity-mismatch, ga-61pa5gih.11): on an empty server, the first start
   # creates the schema with a random project id that disagrees with the id gc derived
-  # from bd_<name>. Let a dry-run create it, then align identity.toml with the stamp.
+  # from bd_<name>, and gc refuses it. Let one start do that, then align identity.toml
+  # with the stamp bd left in metadata.json. It has to be a real start: --dry-run
+  # starts no bead store (ga-fjr5f), so it creates no schema and metadata.json keeps
+  # gc's derived id. A first start that comes up instead is ended by its time cap.
   if wa_on identity-mismatch; then
-    GCX_CAP=$T_GC gcx gc start --dry-run "$CITY" >"$LOGS/city-dryrun.log" 2>&1 || true
+    ( cd "$CITY" && GCX_CAP=$T_GC gcx gc start --foreground "$CITY" ) >"$LOGS/city-first-start.log" 2>&1 || true
+    grep -aq -e 'PROJECT IDENTITY MISMATCH' -e 'City started' "$LOGS/city-first-start.log" \
+      || { tail -40 "$LOGS/city-first-start.log" >&2; die "the first start of $CITY failed for another reason than its project id"; }
     pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("project_id",""))' "$CITY/.beads/metadata.json" 2>/dev/null || true)
-    [ -n "$pid" ] || die "no project_id in $CITY/.beads/metadata.json (see $LOGS/city-dryrun.log)"
+    [ -n "$pid" ] || die "no project_id in $CITY/.beads/metadata.json (see $LOGS/city-first-start.log)"
     sed -i "s/^id = \".*\"/id = \"$pid\"/" "$CITY/.beads/identity.toml"
   fi
   write_agents "$db" "$pid"
