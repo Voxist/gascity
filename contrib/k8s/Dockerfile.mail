@@ -32,6 +32,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # carries CVE-2026-76844 and CVE-2026-85091 (fixed in
 # 1:1.3.dfsg+really1.3.1-1+deb13u1, trixie-security). Each is the only
 # installed binary package of its source, so naming it alone is the whole fix.
+#
+# login.defs and passwd carry CVE-2026-150246 (shadow), fixed in
+# 1:4.17.5-0+deb13u1. They are the installed binary packages of the shadow
+# source, so both are named. login is built from util-linux on trixie, not
+# shadow, and is already listed for the util-linux set above.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade \
     apt \
@@ -51,9 +56,11 @@ RUN apt-get update \
     libuuid1 \
     libzstd1 \
     login \
+    login.defs \
     mount \
     openssl \
     openssl-provider-legacy \
+    passwd \
     util-linux \
     zlib1g \
     && apt-get install -y --no-install-recommends \
@@ -71,6 +78,9 @@ RUN apt-get update \
 # sysconfdir=/etc keeps the system gitconfig at /etc/gitconfig. Build deps are
 # purged in this layer; the shared libraries git links stay, and the layer fails
 # if git-remote-https cannot load them or a distro git is installed.
+# --retry-all-errors: the kernel.org mirror answers now and then with a 404 or a
+# connection reset, which plain --retry does not retry; GIT_SHA256 still decides
+# what is accepted.
 ARG GIT_VERSION=2.56.1
 ARG GIT_SHA256=fd0c0495427dc9ac445fdced8e36bb5eb6f233a14da5db3c6dfd8dcfa7f85761
 RUN savedAptMark="$(apt-mark showmanual)" \
@@ -78,7 +88,7 @@ RUN savedAptMark="$(apt-mark showmanual)" \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl gcc libc6-dev make \
         libcurl4-openssl-dev libexpat1-dev libpcre2-dev libssl-dev zlib1g-dev \
-    && curl -fsSL --retry 3 -o /tmp/git.tar.gz \
+    && curl -fsSL --retry 5 --retry-all-errors -o /tmp/git.tar.gz \
         "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.gz" \
     && echo "${GIT_SHA256}  /tmp/git.tar.gz" | sha256sum -c - \
     && mkdir /tmp/git-src \
