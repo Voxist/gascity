@@ -4134,6 +4134,53 @@ func TestPruneDetailedDrainedOptInUsesDrainAt(t *testing.T) {
 	}
 }
 
+// An operator's suspend of a stopped session leaves the row asleep or drained
+// with a user hold. Closing that row drops the hold: the next message to a
+// configured named session would create a new row without one and start it.
+func TestPruneDetailedKeepsOperatorHeldSessions(t *testing.T) {
+	now := time.Now().UTC()
+	old := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
+	never := now.AddDate(100, 0, 0).Format(time.RFC3339)
+	drained := map[string]string{"state": string(StateDrained), "drain_at": old}
+	asleepDrained := map[string]string{"state": string(StateAsleep), "sleep_reason": "drained", "slept_at": old}
+	held := map[string]string{"sleep_intent": "user-hold", "held_until": never, "suspended_at": old}
+
+	for _, tc := range []struct {
+		name   string
+		layers []map[string]string
+		pruned bool
+	}{
+		{"drained", []map[string]string{drained}, true},
+		{"drained and held", []map[string]string{drained, held}, false},
+		{"asleep after a drain", []map[string]string{asleepDrained}, true},
+		{"asleep after a drain and held", []map[string]string{asleepDrained, held}, false},
+		{"drained and held until a time that has passed", []map[string]string{drained, {"held_until": old}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := beads.NewMemStore()
+			mgr := newTestManager(t, store, runtime.NewFake())
+			info, err := mgr.CreateSession(context.Background(), CreateOptions{Template: "default", Title: "Old", Command: "echo o", WorkDir: "/tmp", Provider: "test", ExtraMeta: map[string]string{"session_origin": "manual"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, layer := range tc.layers {
+				for key, value := range layer {
+					if err := store.SetMetadata(info.ID, key, value); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			result, err := mgr.PruneDetailed(now.Add(-24*time.Hour), StateDrained, StateAsleep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := result.Count == 1; got != tc.pruned {
+				t.Fatalf("pruned = %v, want %v", got, tc.pruned)
+			}
+		})
+	}
+}
+
 func TestSendResumesSuspendedSession(t *testing.T) {
 	store := beads.NewMemStore()
 	sp := runtime.NewFake()
