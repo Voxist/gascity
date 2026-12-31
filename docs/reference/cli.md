@@ -5179,7 +5179,8 @@ gc session pin <session-id-or-alias> [flags]
 Close dormant sessions older than a given age. By default only
 suspended sessions are affected — active sessions are never pruned. Pass
 --state to opt asleep or drained sessions into the same cleanup pass; multiple
-states may be comma-separated.
+states may be comma-separated. Under asleep and drained, a session an operator
+suspended is kept; close it by name to remove it.
 
 ```
 gc session prune [flags]

@@ -4154,6 +4154,8 @@ func TestPruneDetailedKeepsOperatorHeldSessions(t *testing.T) {
 		{"drained and held", []map[string]string{drained, held}, false},
 		{"asleep after a drain", []map[string]string{asleepDrained}, true},
 		{"asleep after a drain and held", []map[string]string{asleepDrained, held}, false},
+		{"asleep by the hold", []map[string]string{{"state": string(StateAsleep), "sleep_reason": "user-hold", "slept_at": old}, held}, false},
+		{"suspended while stopped, then asleep without a reason", []map[string]string{{"state": string(StateAsleep), "sleep_reason": "", "slept_at": old}, held}, false},
 		{"drained and held until a time that has passed", []map[string]string{drained, {"held_until": old}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4179,6 +4181,25 @@ func TestPruneDetailedKeepsOperatorHeldSessions(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a prune of suspended sessions still takes a held row", func(t *testing.T) {
+		store := beads.NewMemStore()
+		mgr := newTestManager(t, store, runtime.NewFake())
+		info, err := mgr.CreateSession(context.Background(), CreateOptions{Template: "default", Title: "Old", Command: "echo o", WorkDir: "/tmp", Provider: "test", ExtraMeta: map[string]string{"session_origin": "manual"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.PersistedStore().OperatorSuspend(info.ID, now.Add(-10*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		result, err := mgr.PruneDetailed(now.Add(-24*time.Hour), StateDrained, StateAsleep)
+		if err != nil || result.Count != 0 {
+			t.Fatalf("asleep and drained: pruned = %d, err = %v, want 0", result.Count, err)
+		}
+		if result, err = mgr.PruneDetailed(now.Add(-24 * time.Hour)); err != nil || result.Count != 1 {
+			t.Fatalf("suspended: pruned = %d, err = %v, want 1", result.Count, err)
+		}
+	})
 }
 
 func TestSendResumesSuspendedSession(t *testing.T) {
