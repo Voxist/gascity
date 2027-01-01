@@ -2596,7 +2596,8 @@ func newSessionPruneCmd(stdout, stderr io.Writer) *cobra.Command {
 		Long: `Close dormant sessions older than a given age. By default only
 suspended sessions are affected — active sessions are never pruned. Pass
 --state to opt asleep or drained sessions into the same cleanup pass; multiple
-states may be comma-separated.`,
+states may be comma-separated. Under asleep and drained, a session an operator
+suspended is kept; close it by name to remove it.`,
 		Example: `  gc session prune --before 7d
   gc session prune --before 24h
   gc session prune --state asleep,suspended,drained --before 1h`,

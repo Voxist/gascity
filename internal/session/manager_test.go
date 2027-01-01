@@ -4134,6 +4134,75 @@ func TestPruneDetailedDrainedOptInUsesDrainAt(t *testing.T) {
 	}
 }
 
+// An operator's suspend can end in an asleep or drained row with a user hold: a
+// running session drains, a stopped one is suspended first and marked asleep
+// later. Closing that row drops the hold: the next message to a
+// configured named session would create a new row without one and start it.
+func TestPruneDetailedKeepsOperatorHeldSessions(t *testing.T) {
+	now := time.Now().UTC()
+	old := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)
+	never := now.AddDate(100, 0, 0).Format(time.RFC3339)
+	drained := map[string]string{"state": string(StateDrained), "drain_at": old}
+	asleepDrained := map[string]string{"state": string(StateAsleep), "sleep_reason": "drained", "slept_at": old}
+	held := map[string]string{"sleep_intent": "user-hold", "held_until": never, "suspended_at": old}
+
+	for _, tc := range []struct {
+		name   string
+		layers []map[string]string
+		pruned bool
+	}{
+		{"drained", []map[string]string{drained}, true},
+		{"drained and held", []map[string]string{drained, held}, false},
+		{"asleep after a drain", []map[string]string{asleepDrained}, true},
+		{"asleep after a drain and held", []map[string]string{asleepDrained, held}, false},
+		{"asleep by the hold", []map[string]string{{"state": string(StateAsleep), "sleep_reason": "user-hold", "slept_at": old}, held}, false},
+		{"suspended while stopped, then asleep without a reason", []map[string]string{{"state": string(StateAsleep), "sleep_reason": "", "slept_at": ""}, held}, false},
+		{"drained and held until a time that has passed", []map[string]string{drained, {"held_until": old}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := beads.NewMemStore()
+			mgr := newTestManager(t, store, runtime.NewFake())
+			info, err := mgr.CreateSession(context.Background(), CreateOptions{Template: "default", Title: "Old", Command: "echo o", WorkDir: "/tmp", Provider: "test", ExtraMeta: map[string]string{"session_origin": "manual"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, layer := range tc.layers {
+				for key, value := range layer {
+					if err := store.SetMetadata(info.ID, key, value); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			result, err := mgr.PruneDetailed(now.Add(-24*time.Hour), StateDrained, StateAsleep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := result.Count == 1; got != tc.pruned {
+				t.Fatalf("pruned = %v, want %v", got, tc.pruned)
+			}
+		})
+	}
+
+	t.Run("a prune of suspended sessions still takes a held row", func(t *testing.T) {
+		store := beads.NewMemStore()
+		mgr := newTestManager(t, store, runtime.NewFake())
+		info, err := mgr.CreateSession(context.Background(), CreateOptions{Template: "default", Title: "Old", Command: "echo o", WorkDir: "/tmp", Provider: "test", ExtraMeta: map[string]string{"session_origin": "manual"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.PersistedStore().OperatorSuspend(info.ID, now.Add(-10*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		result, err := mgr.PruneDetailed(now.Add(-24*time.Hour), StateDrained, StateAsleep)
+		if err != nil || result.Count != 0 {
+			t.Fatalf("asleep and drained: pruned = %d, err = %v, want 0", result.Count, err)
+		}
+		if result, err = mgr.PruneDetailed(now.Add(-24 * time.Hour)); err != nil || result.Count != 1 {
+			t.Fatalf("suspended: pruned = %d, err = %v, want 1", result.Count, err)
+		}
+	})
+}
+
 func TestSendResumesSuspendedSession(t *testing.T) {
 	store := beads.NewMemStore()
 	sp := runtime.NewFake()

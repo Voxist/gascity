@@ -2412,7 +2412,9 @@ func (m *Manager) Prune(before time.Time) (int, error) {
 // When no states are supplied it defaults to [StateSuspended] for backward
 // compatibility. Callers may opt in to asleep or drained cleanup by passing
 // StateAsleep or StateDrained. StateDrained also matches legacy
-// state=asleep/sleep_reason=drained beads.
+// state=asleep/sleep_reason=drained beads. A stopped session an operator
+// suspended keeps its row under those two; only StateSuspended prunes suspended
+// sessions.
 func (m *Manager) PruneDetailed(before time.Time, states ...State) (PruneResult, error) {
 	if len(states) == 0 {
 		states = []State{StateSuspended}
@@ -2437,6 +2439,11 @@ func (m *Manager) PruneDetailed(before time.Time, states ...State) (PruneResult,
 		}
 		state := State(b.Metadata["state"])
 		if !pruneStateAllowed(state, b.Metadata, allowed) {
+			continue
+		}
+		// The row carries the operator's hold. Closing it would drop the hold,
+		// and the next message would start the session again under a new row.
+		if state != StateSuspended && DecodeDisposition(b.Metadata).KeepsSlot() {
 			continue
 		}
 		ts, ok := pruneStateTimestamp(b, state)
