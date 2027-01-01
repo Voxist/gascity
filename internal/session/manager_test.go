@@ -4134,8 +4134,9 @@ func TestPruneDetailedDrainedOptInUsesDrainAt(t *testing.T) {
 	}
 }
 
-// An operator's suspend of a stopped session leaves the row asleep or drained
-// with a user hold. Closing that row drops the hold: the next message to a
+// An operator's suspend can end in an asleep or drained row with a user hold: a
+// running session drains, a stopped one is suspended first and marked asleep
+// later. Closing that row drops the hold: the next message to a
 // configured named session would create a new row without one and start it.
 func TestPruneDetailedKeepsOperatorHeldSessions(t *testing.T) {
 	now := time.Now().UTC()
@@ -4155,7 +4156,7 @@ func TestPruneDetailedKeepsOperatorHeldSessions(t *testing.T) {
 		{"asleep after a drain", []map[string]string{asleepDrained}, true},
 		{"asleep after a drain and held", []map[string]string{asleepDrained, held}, false},
 		{"asleep by the hold", []map[string]string{{"state": string(StateAsleep), "sleep_reason": "user-hold", "slept_at": old}, held}, false},
-		{"suspended while stopped, then asleep without a reason", []map[string]string{{"state": string(StateAsleep), "sleep_reason": "", "slept_at": old}, held}, false},
+		{"suspended while stopped, then asleep without a reason", []map[string]string{{"state": string(StateAsleep), "sleep_reason": "", "slept_at": ""}, held}, false},
 		{"drained and held until a time that has passed", []map[string]string{drained, {"held_until": old}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
